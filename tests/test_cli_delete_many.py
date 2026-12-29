@@ -1,4 +1,4 @@
-"""`labagent instance delete --all | --expired`: which instances are picked, the dry run, the confirmation, and a failure that does not stop the rest.
+"""`labagent delete --all | --expired`: which instances are picked, the dry run, the confirmation, and a failure that does not stop the rest.
 No network, no cloud: fake kinds and the local instance record."""
 import json
 from datetime import datetime, timedelta, timezone

@@ -1,6 +1,7 @@
 """The security step. The real security.sh is run by bash on a made-up machine; the rules are also tried on hand-written facts. No network."""
 import base64
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -10,8 +11,9 @@ from datetime import datetime, timezone
 
 import pytest
 
+from labagent.console import Console
 from labagent.host import cli as host_cli
-from labagent.host import check, security
+from labagent.host import check, report, security
 from tests.test_host_bench import go, m, shared_stub  # noqa: F401  (fixtures)
 
 NOW = datetime(2026, 12, 29, tzinfo=timezone.utc)
@@ -44,16 +46,19 @@ def test_a_machine_in_order_has_no_findings():
 
 
 @pytest.mark.parametrize("change, name, status, why", [
-    ({"versions": "driver=595.91.07"}, "driver", "fix", "missing security fixes that are in 595.112.13"), ({"versions": "driver=570.9"}, "driver", "fix", "no security fixes any more"),
-    ({"versions": "driver=700.1"}, "driver", "unknown", "not in the version table"), ({"versions": "docker=29.9.3"}, "docker", "fix", "29.10.2"),
+    ({"versions": "driver=595.91.07"}, "driver", "note", "missing security fixes that are in 595.112.13"), ({"versions": "driver=570.9"}, "driver", "note", "no security fixes any more"),
+    ({"versions": "driver=700.1"}, "driver", "unknown", "not in the version table"), ({"versions": "docker=29.9.3"}, "docker", "note", "29.10.2"),
     ({"versions": "docker=27.1\ndistro_docker.io=yes"}, "docker", "unknown", "distribution's own package"),
-    ({"versions": "runc=1.2.7"}, "runc", "fix", "1.2.8"), ({"versions": "runc=1.9.0"}, "runc", "unknown", "newer than the version table"), ({"versions": "runc=1.1.0"}, "runc", "fix", "1.5.0-rc.3"),
-    ({"os": GOOD["os"].replace("-163-", "-149-")}, "kernel", "fix", "2 problems rated high or critical by Ubuntu, 1 of them critical (CVE-1). The first of these fixes came out on 2026-12-02"),
-    ({"os": GOOD["os"].replace("-163-", "-149-") + "\nlivepatch=yes"}, "kernel", "look", "Livepatch"), ({"os": "id=debian\nversion=12\nkernel=6.1.0-9-amd64"}, "kernel", "unknown", "not in the version table"),
-    ({"updates": "inst=openssl\ninst=openssl\ninst=curl"}, "updates", "fix", "2 security updates are waiting: curl, openssl"), ({"updates": "list_age_days=90"}, "updates", "look", "90 days old"), ({"updates": None}, "updates", "unknown", "could not"),
-    ({"reboot": "flag=no\ninstalled=6.8.0-163-generic\ninstalled=6.8.0-170-generic"}, "restart", "fix", "6.8.0-170-generic is installed"), ({"reboot": "flag=yes"}, "restart", "fix", "need a restart"),
+    ({"versions": "runc=1.2.7"}, "runc", "note", "1.2.8"), ({"versions": "runc=1.9.0"}, "runc", "unknown", "newer than the version table"), ({"versions": "runc=1.1.0"}, "runc", "fix", "CVE-2024-21626: a container can take over"),
+    ({"versions": "runc=1.1.0\ndistro_runc=yes"}, "runc", "unknown", "distribution's own package"),
+    ({"versions": "toolkit=1.17.7"}, "toolkit", "fix", "CVE-2025-23266"), ({"versions": "toolkit=1.17.8"}, "toolkit", "note", "1.19.1"),
+    ({"os": GOOD["os"].replace("-163-", "-149-")}, "kernel", "note", "2 problems rated high or critical by Ubuntu, 1 of them critical (CVE-1). The first of these fixes came out on 2026-12-02"),
+    ({"os": GOOD["os"].replace("-163-", "-149-") + "\nlivepatch=yes"}, "kernel", "note", "Livepatch"), ({"os": "id=debian\nversion=12\nkernel=6.1.0-9-amd64"}, "kernel", "unknown", "not in the version table"),
+    ({"updates": "inst=openssl\ninst=openssl\ninst=curl"}, "updates", "note", "2 security updates are waiting: curl, openssl"), ({"updates": "list_age_days=90"}, "updates", "note", "90 days old"), ({"updates": None}, "updates", "unknown", "could not"),
+    ({"reboot": "flag=no\ninstalled=6.8.0-163-generic\ninstalled=6.8.0-170-generic"}, "restart", "note", "6.8.0-170-generic is installed"), ({"reboot": "flag=yes"}, "restart", "note", "need a restart"),
     ({"reboot": "flag=no\ninstalled=6.8.0-9999-aws"}, "restart", "ok", "no restart"),
-    ({"sshd": GOOD["sshd"].replace("passwordauthentication no", "passwordauthentication yes")}, "ssh", "fix", "password logins"), ({"sshd": None}, "ssh", "unknown", "needs root"),
+    ({"sshd": GOOD["sshd"].replace("passwordauthentication no", "passwordauthentication yes")}, "ssh", "look", "password logins"),
+    ({"sshd": GOOD["sshd"] + "\npermitemptypasswords yes"}, "ssh", "fix", "empty password"), ({"sshd": None}, "ssh", "unknown", "needs root"),
     ({"sshd": GOOD["sshd"] + "\nauthorizedkeyscommand /opt/agent"}, "ssh_other", "look", "authorizedkeyscommand"),
     ({"ports": GOOD["ports"] + "\ntcp LISTEN 0 1 *:9100 *:* users:((\"node_exporter\",pid=2,fd=3))"}, "ports", "look", "9100/tcp (node_exporter)"),
     ({"ports": GOOD["ports"] + "\ntcp LISTEN 0 1 [::]:9100 [::]:*", "firewall": "-P INPUT DROP"}, "ports", "ok", "firewall is on"),
@@ -61,10 +66,25 @@ def test_a_machine_in_order_has_no_findings():
     ({"accounts": "root 0 L /root\ntoor 0 L /root"}, "accounts_root", "fix", "toor"), ({"accounts": "root 0 L /root\nops 1001 P /home/ops"}, "accounts", "look", "Has a password: ops"),
     ({"keys": GOOD["keys"] + "\n/root 256 SHA256:other ops laptop (RSA)"}, "ssh_keys", "look", "1 ssh key that is not on your computer can log in: ops laptop (RSA) SHA256:other"), ({"keys": None}, "ssh_keys", "unknown", "needs root"),
     ({"leftovers": "/root/.aws/credentials\n/root/.bash_history"}, "leftovers", "look", "/root/.aws/credentials and a command history"),
-    ({"docker_socket": "mode=666"}, "docker_socket", "fix", "same as root"), ({"bmc": "device=ipmi0"}, "bmc", "look", "/dev/ipmi0")])
+    ({"docker_socket": "mode=666"}, "docker_socket", "look", "same as root"), ({"bmc": "device=ipmi0"}, "bmc", "look", "/dev/ipmi0")])
 def test_every_problem_is_found_and_what_cannot_be_read_is_never_ok(change, name, status, why):
     got = found(**change)[name]
     assert got["status"] == status and why in got["summary"], got
+
+
+def test_an_ordinary_rented_machine_with_old_versions_has_nothing_to_fix():
+    """The versions of a rented RTX 4090, 2026-12-29: a working machine that is some months behind."""
+    got = list(found(versions="driver=570.195.03\ntoolkit=1.18.1\ndocker=29.1.4\ncontainerd=2.2.1\nrunc=1.3.4", os=GOOD["os"].replace("-163-", "-90-"), reboot="flag=no",
+                     updates="\n".join(f"inst=p{i}" for i in range(254))).values())
+    assert sorted(security.notes(got)) == ["containerd", "docker", "driver", "kernel", "runc", "toolkit", "updates"]
+    assert not [f for f in got if f["status"] in ("fix", "look")] and security.verdict(got).startswith("nothing critical, 7 optional updates")
+    shown = report.security_text(got, security.verdict(got), Console(io.StringIO(), "never"))
+    assert "Newer versions exist for: " in shown and "fix:" not in shown and "CVE" not in shown and len(shown.splitlines()) <= 5, shown
+    assert "570.195.03" in security.markdown(got, {"date": "2026-12-29", "machine": "1 x GPU"}, TABLE)          # the provider still gets every detail
+
+
+def test_a_critical_hole_is_found_without_the_version_table():
+    assert found(table=None, versions="toolkit=1.16.1\nrunc=1.3.4")["toolkit"]["status"] == "fix"
 
 
 def test_without_the_version_table_nothing_is_called_up_to_date():

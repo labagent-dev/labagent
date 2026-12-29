@@ -1,4 +1,4 @@
-"""Job documents: what a console sends to `labagent instance create --job` / `delete --job`, and what comes back."""
+"""Job documents: what a console sends to `labagent create --job` / `delete --job`, and what comes back."""
 import base64
 import json
 
@@ -97,7 +97,7 @@ def test_bad_jobs_are_refused_without_running(bad):
 
 def test_a_job_in_the_old_format_is_refused_with_what_to_change():
     env = run_job("create", {"run_id": "r1", "command": "launch", "pack": "gpu-notebooks", "name": "demo", "params": {}})
-    assert env.status == "failed" and "kind" in env.error and "instance create --job" in env.error
+    assert env.status == "failed" and "kind" in env.error and "labagent create --job" in env.error
 
 
 def test_an_unknown_action_never_runs_the_delete_steps():

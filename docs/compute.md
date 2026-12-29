@@ -1,18 +1,18 @@
 # Clouds, offers and SSH keys
 
-Commands that answer "what can I rent, from whom, for how much, and what do I type into `instance create`?". They create and change nothing, except `ssh-key add`, which adds one public SSH key to your cloud account (free, and you can delete it there). The cloud is always named: there is no default.
+Commands that answer "what can I rent, from whom, for how much, and what do I type into `instance create`?". They create and change nothing, except `ssh-key add`, which adds one public SSH key to your cloud account (free, and you can delete it there).
 
 ```bash
-labagent cloud list                                          # which clouds are wired in, and whether each one's key is set
-labagent offer list --cloud shadeform --gpu H100             # available now, cheapest first, with the OS images each offer accepts
-labagent offer list --cloud shadeform --gpu H100 --gpus 8 --all
-labagent offer list --cloud shadeform --vendor scaleway --max-price 5 --kind vm --limit 10
+labagent cloud list                                      # which clouds are wired in, and whether each one's key is set
+labagent offers --cloud shadeform --gpu H100             # available now, cheapest first, with the OS images each offer accepts
+labagent offers --cloud shadeform --gpu H100 --gpus 8 --all
+labagent offers --cloud shadeform --vendor scaleway --max-price 5 --kind vm --limit 10
 labagent ssh-key list --cloud shadeform                      # the ssh_key_id values in that account, with each key's fingerprint
 labagent ssh-key add --cloud all                         # make ~/.labagent/keys/labagent_ed25519 if missing, add its public half to EVERY cloud
 labagent ssh-key add --to ubuntu@203.0.113.7             # or to one machine labagent did not rent, using a login that already works there
-labagent offer list --cloud lambda --gpu H100                # the same commands work on every cloud: see Lambda below
-labagent offer list --cloud nebius --gpu H100                # Nebius: see Nebius below (needs NEBIUS_PROJECT_ID)
-labagent offer list --cloud aws --gpu L4                     # AWS, Azure, Google Cloud: through their own CLI, see below
+labagent offers --cloud lambda --gpu H100                # the same commands work on every cloud: see Lambda below
+labagent offers --cloud nebius --gpu H100                # Nebius: see Nebius below (needs NEBIUS_PROJECT_ID)
+labagent offers --cloud aws --gpu L4                     # AWS, Azure, Google Cloud: through their own CLI, see below
 ```
 
 Every table starts with whose answer it is: `Shadeform . GPU offers . on-demand, available now, 2 offers, cheapest first . fetched 18:20Z`.
@@ -24,7 +24,7 @@ Every table starts with whose answer it is: `Shadeform . GPU offers . on-demand,
 | `ssh-key list --cloud C` | SSH keys already in your account at `C`: id, name, whether it is the account default, and its SHA256 fingerprint. Never the key |
 | `ssh-key add --cloud C --name N [--file PATH]` | Makes an ed25519 key at `PATH` (default `~/.labagent/keys/labagent_ed25519`, the same file for every cloud, no passphrase, mode 0600) if the file does not exist, never overwrites one, and adds only its public half to the account. A key already there is reused. `--cloud all` does it for every cloud whose API key is set (others are skipped, and one failing does not stop the rest; exit 2 if any failed). Launches find the key by fingerprint, so the `ssh_key_id` it prints is optional |
 
-`--cloud` is required. `labagent cloud list` lists the values. Every cloud with an API key looks in the same three places, first found wins: its environment variable, its section of `~/.labagent/credentials`, then its own file under `~/.labagent/keys/`. `credentials` holds all of them in one file; use the key files if you prefer one file per cloud.
+`labagent offers` without `--cloud` asks every cloud whose API key is set, except AWS, Azure and Google Cloud. `labagent cloud list` lists the names. Every cloud with an API key looks in the same three places, first found wins: its environment variable, its section of `~/.labagent/credentials`, then its own file under `~/.labagent/keys/`. `credentials` holds all of them in one file; use the key files if you prefer one file per cloud.
 
 | Cloud | Environment | Section in `credentials` | Key file in `~/.labagent/keys/` |
 |---|---|---|---|
@@ -95,18 +95,18 @@ For `--cloud all` the JSON is `compute.ssh-key-all/1`: `name`, `fingerprint`, `k
 
 `--cloud jarvislabs` is JarvisLabs (jarvislabs.ai), GPU VMs and containers in India. The key is the one JarvisLabs's own `jl` CLI uses: `JL_API_KEY`, from https://jarvislabs.ai/settings/api-keys.
 
-- **Offers.** `labagent offer list --cloud jarvislabs` shows VMs (`kind=vm`) and containers (`kind=container`) in regions `IN1`, `IN2` and `IN3`, all under `--location asia-pacific`. The price is per GPU per hour from JarvisLabs, times the count: `--type H100x8` is eight H100s. Only on-demand prices; spot is not offered.
+- **Offers.** `labagent offers --cloud jarvislabs` shows VMs (`kind=vm`) and containers (`kind=container`) in regions `IN1`, `IN2` and `IN3`, all under `--location asia-pacific`. The price is per GPU per hour from JarvisLabs, times the count: `--type H100x8` is eight H100s. Only on-demand prices; spot is not offered.
 - **Dollars only.** JarvisLabs prices an account in the currency it is billed in. An account billed in INR is refused with a message, rather than showing rupees as dollars. Use JarvisLabs's own `jl` CLI for that account.
-- **VMs only for launch.** `labagent instance create NAME --cloud jarvislabs --gpu H100` creates a JarvisLabs VM (100 GB disk, the SDK's minimum) and runs the `vm` kind on it. JarvisLabs containers come with JarvisLabs's own JupyterLab and login, which labagent cannot set, so the container kind does not use them.
+- **VMs only for launch.** `labagent create NAME --cloud jarvislabs --gpu H100` creates a JarvisLabs VM (100 GB disk, the SDK's minimum) and runs the `vm` kind on it. JarvisLabs containers come with JarvisLabs's own JupyterLab and login, which labagent cannot set, so the container kind does not use them.
 - **SSH keys live in the account.** A VM gets every key in the account; there is no per-VM key. `instance create` adds labagent's own key when it is missing.
-- **No automatic deletion and no tags.** A VM bills until `labagent instance delete`, which destroys it and its disk. `--ttl` only sets a planned end. labagent finds its own VM again by the exact name it gave it (`labagent-<instance>`, cut to 40 characters). `--cloud auto` does not pick JarvisLabs yet: name it.
+- **No automatic deletion and no tags.** A VM bills until `labagent delete`, which destroys it and its disk. `--ttl` only sets a planned end. labagent finds its own VM again by the exact name it gave it (`labagent-<instance>`, cut to 40 characters). `--cloud auto` does not pick JarvisLabs yet: name it.
 - **Where the calls come from.** JarvisLabs publishes an SDK rather than a REST reference. Every call is taken from its open-source SDK (github.com/jarvislabs-ai/jarvislabs, read 2026-12-23) and tested against a fake. **Verified live (2026-12-23):** the currency check, offers in IN1, IN2 and IN3, the SSH key list and the instance list. **Not yet:** creating and destroying a VM, and whether `--app jupyter` (Docker, the NVIDIA runtime, MIG) works on a JarvisLabs VM is unknown.
 
 ## AWS, Azure and Google Cloud
 
 `--cloud aws`, `--cloud azure` and `--cloud gcp` rent GPU VMs for the `vm` kind, the same way as Shadeform, Lambda and Nebius: MIG slices or one JupyterLab on the whole VM. They differ from the neoclouds in ways you will see:
 
-- **Login is the cloud's own command line tool.** labagent runs `aws`, `az` or `gcloud`, already logged in (`aws login` or `aws sso login`, `az login`, `gcloud auth login`). It stores no cloud key and adds no SDK: whatever the tool uses (a profile, SSO, a service account) is used. `labagent cloud list` shows `set (aws CLI)` when the tool is installed and has been set up.
+- **Login is the cloud's own command line tool.** labagent runs `aws`, `az` or `gcloud`, already logged in (`aws login` or `aws sso login`, `az login`, `gcloud auth login`). It stores no cloud key and adds no SDK: whatever the tool uses (a profile, SSO, a service account) is used. `labagent offers` shows `set (aws CLI)` when the tool is installed and has been set up.
 - **Prices are list prices from a public catalog.** The three have no price API that works without an account, so `offer list` reads dstack's public gpuhunt catalog (refreshed daily, one small file per cloud, every region): on-demand only, whole GPUs only, machines with at least 4 vCPUs and 15 GB. A row means the cloud sells that machine in that region, not that your account may start it. The cloud's own bill is what counts.
 - **Quota is checked before anything is created.** A new account usually has no GPU quota at all. `instance create` reads it first and stops with the cloud's own link to ask for more (free, often a day): AWS's vCPU quota for on-demand G or P instances in the region, Azure's vCPUs for the size's family (and whether the size is open to your subscription there), Google's `GPUS_ALL_REGIONS` and the region's quota for that GPU. A quota labagent cannot read is a warning, not a stop.
 - **Not picked by `cloud=auto`.** Because quota is per account and per region, the cheapest listed machine is often one you may not start. `cloud=auto`, and `offer list` with no `--cloud`, skip these three; name the cloud to use one. `instance delete` still looks in them when it does not know the cloud.
@@ -155,7 +155,7 @@ Add `--json`. Every document has `schema` (what it is, and its version), `status
 ```
 
 ```json
-{"schema": "compute.offers/1", "status": "failed", "error": "--cloud is required. Available: shadeform. See them with: labagent cloud list"}
+{"schema": "compute.offers/1", "status": "failed", "error": "--cloud is required. Available: shadeform. See them with: labagent offers"}
 ```
 
 `launch` holds the `instance create` settings that select that offer, and `max_labs` is its estimate of MIG slices (an estimate: `null` means unknown). Both are hints for the `vm` kind. Add `os` from `os_options` and your `ssh_key_id`. Key material is never returned.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The security step of labagent host bench: runs ON the GPU machine, over ssh, from stdin. READ ONLY: it installs nothing, writes no file and
+# The security step of labagent audit: runs ON the GPU machine, over ssh, from stdin. READ ONLY: it installs nothing, writes no file and
 # changes no setting. It looks at this machine only, never at the network around it, and prints names and settings, never a secret's content.
 # Same output format as collect.sh. HOST_ROOT is for tests.
 export LC_ALL=C

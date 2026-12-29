@@ -1,4 +1,4 @@
-"""`labagent host bench --metrics`: record the GPUs with Prometheus while a bench runs, and show them live in Grafana.
+"""`labagent audit --metrics`: record the GPUs with Prometheus while a bench runs, and show them live in Grafana.
 
 Three containers next to the test: NVIDIA's DCGM exporter, Prometheus and Grafana. All listen on the machine's own 127.0.0.1 only, so the way in
 is an ssh tunnel. At the end the numbers are copied here and the containers are removed. Trouble with any of it never stops the bench.

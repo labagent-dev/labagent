@@ -1,4 +1,4 @@
-"""The container kind (`labagent instance create --kind container`, or a container cloud): a GPU machine on a cloud that rents containers (a RunPod pod), with the cloud's OWN JupyterLab and its own URL.
+"""The container kind (`labagent create --kind container`, or a container cloud): a GPU machine on a cloud that rents containers (a RunPod pod), with the cloud's OWN JupyterLab and its own URL.
 
 A container has no Docker and no MIG, and installing a second JupyterLab inside one is fragile (a first attempt did, and its front-end assets were missing).
 So a container instance installs nothing. It creates the machine with the cloud's Jupyter switched on and a password it chose, waits for the machine, and reports the URL
@@ -168,9 +168,9 @@ class GpuNotebooksContainer(GpuNotebooks):
                 "JupyterLab is starting (see the warning above)")
         when = f"at about {st['expires_utc']}" if st.get("expires_utc") else f"after the {p['hours']} hours you set"
         if st.get("auto_delete", True):
-            ctx.log(f"Machine {st.get('ip') or st.get('host_id')} ({self._cloud(ctx)}), deleted automatically {when}. Stop it sooner: labagent instance delete {ctx.name}")
+            ctx.log(f"Machine {st.get('ip') or st.get('host_id')} ({self._cloud(ctx)}), deleted automatically {when}. Stop it sooner: labagent delete {ctx.name}")
         else:
-            ctx.log(f"Machine {st.get('ip') or st.get('host_id')} ({self._cloud(ctx)}) is NOT deleted automatically: it bills until you run: labagent instance delete {ctx.name}"
+            ctx.log(f"Machine {st.get('ip') or st.get('host_id')} ({self._cloud(ctx)}) is NOT deleted automatically: it bills until you run: labagent delete {ctx.name}"
                     f"  (planned end {when})")
         ctx.log("")
         ctx.log(f"  URL       {row['url']}")

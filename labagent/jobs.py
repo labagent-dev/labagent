@@ -1,7 +1,7 @@
 """Job documents: how a console asks for an instance without building a command line.
 
-    labagent instance create --job job.json --output result.json
-    labagent instance delete --job job.json --output result.json
+    labagent create --job job.json --output result.json
+    labagent delete --job job.json --output result.json
 
     {"run_id": "...", "kind": "vm", "name": "lab-1a2b3c", "params": {"cloud": "shadeform", "instance_type": "H100", ...},
      "mode": "dry-run" (optional), "secrets_pubkey_pem": "-----BEGIN PUBLIC KEY-----..." (optional), "meta": {...} (ignored here)}
@@ -33,7 +33,7 @@ def run_job(action: str, job: Dict[str, Any]) -> Envelope:
         return env.fail("params must be an object and may not set: " + ", ".join(sorted(JOB_PARAM_DENY)))
     if "pack" in job or "command" in job:
         return env.fail("this job is in the old format (pack, command): give kind instead of pack, and run it with "
-                        "`labagent instance create --job` or `labagent instance delete --job`")
+                        "`labagent create --job` or `labagent delete --job`")
     try:
         kind = kinds.get(str(job["kind"])) if job.get("kind") else kinds.for_cloud(params.get("cloud"))
     except (KeyError, ValueError) as e:

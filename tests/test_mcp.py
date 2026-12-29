@@ -131,7 +131,7 @@ def test_plan_instance_is_a_dry_run_and_gives_the_command_without_secrets():
     assert not err
     assert f.calls[0] == ["instance", "create", "class-1", "--kind", "vm", "--notebooks", "7", "--cloud", "shadeform", "--gpu", "H100", "--mode", "mig",
                           "--ttl", "2h", "--param", "max_price=4", "--param", "region=paris; rm -rf /", "--dry-run", "--json"]
-    assert doc["command"].startswith("labagent instance create class-1 --kind vm") and "'region=paris; rm -rf /'" in doc["command"]     # quoted for a shell
+    assert doc["command"].startswith("labagent create class-1 --kind vm") and "'region=paris; rm -rf /'" in doc["command"]     # quoted for a shell
     assert doc["plan"]["secrets"] == "1 sealed item(s), not shown here" and "cannot create" in doc["note"]
 
 
@@ -216,7 +216,7 @@ def test_the_real_command_answers_over_stdio_and_keeps_stdout_clean(tmp_path):
     assert sorted(x["id"] for x in kinds) == ["container", "vm"]
     plan = json.loads(replies[4]["result"]["content"][0]["text"])
     assert replies[4]["result"]["isError"] is False and plan["plan"]["mode"] == "dry-run" and plan["plan"]["command"] == "create:container"
-    assert plan["command"] == "labagent instance create mcp-test --cloud runpod --gpu H100"
+    assert plan["command"] == "labagent create mcp-test --cloud runpod --gpu H100"
 
 
 def test_allow_rejects_an_unknown_tool_name_and_names_the_renamed_ones():

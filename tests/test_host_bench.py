@@ -1,4 +1,4 @@
-"""`labagent host bench`. The real scripts are run by bash on the made-up machine of test_host_check.py, with a stub docker. No GPU, no network."""
+"""`labagent audit`. The real scripts are run by bash on the made-up machine of test_host_check.py, with a stub docker. No GPU, no network."""
 import io
 import json
 import os
@@ -161,7 +161,7 @@ def test_a_full_run_on_one_a6000_writes_a_result_and_a_report(m, tmp_path, capsy
     assert top["slug"] == "qwen3-8b-on-rtx-a6000-example-cloud" and top["gpu"] == "RTX A6000" and top["provider"] == "Example Cloud"
     assert "40 output tokens per second with 1 user, first token in 90 ms, $3.681 per million" in top["description"]
     assert top["draft"] is True and top["draft_reason"] == "fewer than 3 repeats"
-    assert "labagent host bench user@address --profile qwen3-8b --param vllm.concurrency=1 --param vllm.repeats=2" in md
+    assert "labagent audit user@address --profile qwen3-8b --param vllm.concurrency=1 --param vllm.repeats=2" in md
     shown = capsys.readouterr().out
     assert "Passed" in shown and "$/1M out" in shown and "3.681" in shown and "Example Cloud" in shown
     assert "|--" not in shown and "**" not in shown and "sha256" not in shown      # a table for people, not Markdown
@@ -644,3 +644,33 @@ def test_what_dcgm_measured_is_in_the_result_and_the_report(m, tmp_path, capsys)
     assert rc == 0 and doc["steps"][0]["measured"] == [{"gpu": 0, "power_w_average": 290.4, "power_w_max": 299.9, "to_gpu_gb_s": 11.77, "from_gpu_gb_s": 12.92, "both_ways_gb_s": 18.01}]
     page = (out / "report.md").read_text()
     assert "11.77" in page and "Hottest GPU 83 C at 298 W" in page and "From GPU" in strip_ansi(capsys.readouterr().out)
+
+
+def test_an_older_driver_gets_the_cuda_12_image_and_another_test_id(m, tmp_path, capsys):
+    """An RTX 4090 with driver 570 failed on the CUDA 13 image: "unsatisfied condition: cuda>=13.2"."""
+    m.driver, m.result["completed"] = "570.195.03", 1000
+    rc, doc, out = go(m, tmp_path, "--profile", "smoke")
+    used = m.log.read_text()
+    assert rc == 0 and [s["status"] for s in doc["steps"]][1:] == ["ok", "ok"], doc["error"]
+    assert profile.VLLM_CUDA12 in used and profile.VLLM_IMAGE not in used
+    assert {s["image"] for s in doc["steps"][1:]} == {s["image"] for s in doc["profile"]["steps"][1:]} == {profile.VLLM_CUDA12}
+    assert doc["test_id"] == profile.fingerprint(doc["profile"]) != profile.fingerprint(profile.load("smoke"))
+    assert all("NVIDIA_DISABLE_REQUIRE=1" in l for l in used.splitlines() if l.startswith("run -d")) and "so this run uses" in capsys.readouterr().err
+
+
+def test_a_new_driver_keeps_the_image_and_an_image_of_your_own_is_left_alone(m, tmp_path):
+    m.result["completed"] = 1000
+    assert go(m, tmp_path, "--profile", "smoke")[1]["test_id"] == profile.fingerprint(profile.load("smoke"))
+    mine = profile.load("smoke", params=["vllm.image=me/vllm:1", "system.image=me/vllm:1"])
+    assert profile.for_cuda12(mine) == mine and "NVIDIA_DISABLE_REQUIRE" not in bench.serve_script(mine["steps"][2], "docker", 1)
+
+
+def test_a_driver_too_old_for_cuda_12_stops_before_the_download(m, tmp_path):
+    m.driver = "515.86.01"
+    rc, doc, out = go(m, tmp_path, "--profile", "smoke")
+    assert rc == 1 and "too old for this test: it needs R525" in doc["error"] and "pull" not in (m.log.read_text() if m.log.exists() else "")
+
+
+def test_every_built_in_profile_uses_the_image_that_has_a_cuda_12_twin():
+    for name in profile.names():
+        assert {s["image"] for s in profile.load(name)["steps"] if s["use"] in ("vllm", "system", "burn")} <= {profile.VLLM_IMAGE}, name

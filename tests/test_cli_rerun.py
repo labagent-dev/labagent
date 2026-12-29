@@ -74,7 +74,7 @@ def test_a_rerun_that_changes_the_machine_is_refused_before_anything_runs(capsys
     capsys.readouterr()
     assert create(*argv) == 2
     err = capsys.readouterr().err
-    assert "instance rtx already exists with" in err and what in err and "labagent instance delete rtx" in err
+    assert "instance rtx already exists with" in err and what in err and "labagent delete rtx" in err
     assert RAN == []
     assert instances.get("rtx")["ttl_minutes"] == 120                 # the record is untouched
 

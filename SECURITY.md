@@ -12,7 +12,7 @@ GitHub's "Report a vulnerability" (Secu## Design guarantees (and how they are te
 ## Operating it safely
 
 - Use cloud API keys made for labs, with spending limits. Never commit credentials, state files or job/result files: `.gitignore` blocks the common names.
-- Some clouds never delete a machine for you: it bills until `labagent instance delete`. Check `labagent instance list` after every session.
+- Some clouds never delete a machine for you: it bills until `labagent delete`. Check `labagent list` after every session.
 
 tignore` blocks the common names.
 

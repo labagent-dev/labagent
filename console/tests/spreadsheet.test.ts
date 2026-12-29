@@ -72,7 +72,7 @@ describe('importing people from a sheet', () => {
 describe('adding learners to a class from a sheet', () => {
   beforeEach(async () => { await freshDb(); await seedBasics(); });
   it('enrols the emails of an .xlsx class list', async () => {
-    const c = await createCohort({ id: 'i1', email: 'i@example.com', cRole: 'instructor' }, { name: 'Fall', lab: 'rag-ide', platform: 'local', startsAt: '2026-10-20T00:00:00Z', endsAt: '2026-10-30T00:00:00Z', budgetDollars: 10, maxHours: 4, learners: '' });
+    const c = await createCohort({ id: 'i1', email: 'i@example.com', cRole: 'instructor' }, { name: 'Fall', lab: 'web-ide', platform: 'local', startsAt: '2026-10-20T00:00:00Z', endsAt: '2026-10-30T00:00:00Z', budgetDollars: 10, maxHours: 4, learners: '' });
     const { emails } = parseEmails(await readTableFile(fixture('learners.xlsx')));
     const r = await addLearners({ id: 'i1', email: 'i@example.com', cRole: 'instructor' }, c.id, emails.join('\n'), { now: () => Date.parse('2026-10-24T00:00:00Z') });
     expect(r.added).toEqual(['ada.lovelace@example.com', 'grace@example.com', 'alan@example.com']);

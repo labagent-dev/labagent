@@ -4,7 +4,7 @@ What differs from Shadeform, Lambda and Nebius, and how it is handled here:
 
 - A RunPod machine is a POD: a Docker CONTAINER on a host, not a VM. Every offer has `kind="container"`. A pod has no Docker daemon of its own and
   cannot change GPU state (`nvidia-smi -mig 1` answers "Insufficient Permissions", seen on a real pod 2026-11-19), so the vm instance kind, which needs
-  root, Docker with the NVIDIA runtime and MIG, skips these offers. This provider is for `labagent offer list` and for container instances.
+  root, Docker with the NVIDIA runtime and MIG, skips these offers. This provider is for `labagent offers` and for container instances.
 - A pod is placed by GPU type, count and cloud (SECURE or COMMUNITY), optionally in named data centers. The offer's `instance_type` is RunPod's GPU id
   ("NVIDIA GeForce RTX 4090"); the familiar shapes work too: `H100` is one H100 GPU, `H100x8` is eight, `RTX4090` one RTX 4090. The `region` is a data center id
   such as `US-KS-2`. The `vendor` is `runpod-secure` or `runpod-community`, the cloud the price belongs to.
@@ -222,7 +222,7 @@ class RunpodProvider(Provider):
         menu = "; ".join(f"vendor={o.vendor} region={o.region} ${o.hourly_usd:.2f}/h" for o in offers[:5]) or "none available right now"
 
         def refuse(why: str) -> ComputeError:
-            return ComputeError(f"{why}. Available {spec.instance_type}: {menu}. See all: labagent offer list --cloud runpod --type {spec.instance_type}")
+            return ComputeError(f"{why}. Available {spec.instance_type}: {menu}. See all: labagent offers --cloud runpod --type {spec.instance_type}")
         if not spec.vendor:
             raise refuse("set vendor (runpod-secure or runpod-community); region is optional, RunPod picks a data center")
         if spec.vendor.lower() not in VENDORS.values():

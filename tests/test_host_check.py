@@ -1,4 +1,4 @@
-"""`labagent host check`. The real collect.sh is run by bash against a made-up Linux machine (a folder for /sys, /proc and /etc, and stub commands),
+"""`labagent audit`. The real collect.sh is run by bash against a made-up Linux machine (a folder for /sys, /proc and /etc, and stub commands),
 through the same runner interface ssh uses. Nothing here logs in anywhere."""
 import json
 import os
@@ -175,7 +175,7 @@ def test_an_h200_may_use_the_proprietary_module(m):
 @pytest.mark.parametrize("change,cid,status,words", [
     (dict(smi_gpus=7), "gpus", "fail", "8 GPUs, but nvidia-smi shows 7"),
     (dict(gpus=0, switches=0, driver=""), "gpus", "fail", "no NVIDIA GPU"),
-    (dict(driver="570.86.15"), "driver", "warn", "older than R580"),
+    (dict(driver="515.86.01"), "driver", "warn", "older than R525"),
     (dict(state="In Progress", status="N/A"), "fabric", "fail", "In Progress"),
     (dict(state="Completed", status="Failure"), "fabric", "fail", "Failure"),
     (dict(state="N/A", status="N/A", fm="inactive"), "fabric", "fail", "4 NVSwitches"),
@@ -313,3 +313,9 @@ def test_keys_are_tried_in_order_and_only_after_a_refusal(m, monkeypatch, capsys
         host_cli.collect("u@192.0.2.1", ssh=refusing("connect to host 192.0.2.1 port 22: Operation timed out"))
     assert tried == [own]
     assert call(m, monkeypatch, "u@192.0.2.1", "--key", str(tmp_path / "none")) == 2 and "no key file" in capsys.readouterr().err
+
+
+def test_a_driver_that_runs_cuda_12_is_fine(m):
+    m.driver = "570.195.03"
+    doc, by = run(m)
+    assert doc["ready"] and by["driver"]["status"] == "ok" and "CUDA 13 needs R580" in by["driver"]["summary"]

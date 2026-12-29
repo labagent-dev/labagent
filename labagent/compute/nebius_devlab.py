@@ -84,7 +84,7 @@ class NebiusDevlabProvider(NebiusProvider):
         if not offers:
             menu = "; ".join(f"{o.instance_type} ${o.hourly_usd:.2f}/h" for o in self.offers(OfferQuery())[:6]) or "none"
             raise ComputeError(f"{spec.instance_type} is not offered in the Nebius project's region {region}. Offered there: {menu}. "
-                               f"See all: labagent offer list --cloud {self.id}")
+                               f"See all: labagent offers --cloud {self.id}")
         best = offers[0]
         return {"hourly_cents": round(best.hourly_usd * 100), "os_options": [], "gpu_type": best.gpu_type, "instance_type": best.instance_type}
 

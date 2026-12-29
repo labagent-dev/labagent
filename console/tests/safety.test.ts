@@ -61,7 +61,7 @@ describe('no secret reaches the database', () => {
   };
 
   async function launchJob() {
-    const lab = { slug: 'rag-ide', platforms: ['local'], params: [{ name: 'platform' }, { name: 'hours' }, { name: 'learners' }, { name: 'show_passwords' }] } as unknown as Lab;
+    const lab = { slug: 'web-ide', platforms: ['local'], params: [{ name: 'platform' }, { name: 'hours' }, { name: 'learners' }, { name: 'show_passwords' }] } as unknown as Lab;
     const input = buildLaunchInput({ lab, platform: 'local', name: 'lab-inst1', hours: 4, labels: { ul1: 'l1' } });
     return (await createJob({ type: 'launch', input, runner: 'local', createdBy: 'l1', instanceId: 'inst1', cohortId: 'c1' })).job;
   }

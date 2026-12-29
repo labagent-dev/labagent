@@ -13,7 +13,7 @@ MIT, read 2026-12-23: constants.py, transport.py, account.py, instances.py, ssh_
 - labagent creates VMs only (`POST templates/vm/create`, then poll `users/fetch/{id}`). A VM needs at least one SSH key in the account (`ssh/`), which
   JarvisLabs installs on every VM; there is no per-VM key. The SDK's minimum VM disk is 100 GB.
 - Containers (the default `pytorch` template) come with JarvisLabs's own JupyterLab and its own login, which labagent cannot set, so the container
-  kind does not use this cloud. Container offers are still listed by `labagent offer list`.
+  kind does not use this cloud. Container offers are still listed by `labagent offers`.
 - Destroy is `POST templates/vm/destroy?machine_id=` (`misc/destroy` for a container). It deletes the disk. Pause (not used) keeps billing for storage.
 - There is no automatic deletion and no tags. labagent finds its own VM again by the exact name it gave it.
 
@@ -261,7 +261,7 @@ class JarvislabsProvider(Provider):
         if not offers:
             menu = "; ".join(f"{o.instance_type} {o.region} ${o.hourly_usd:.2f}/h" for o in self.offers(OfferQuery(kind="vm"))[:6]) or "none available right now"
             raise ComputeError(f"{spec.instance_type} is not available as a JarvisLabs VM" + (f" in {spec.region}" if spec.region else "") +
-                               f". Available VMs: {menu}. See all: labagent offer list --cloud jarvislabs --kind vm")
+                               f". Available VMs: {menu}. See all: labagent offers --cloud jarvislabs --kind vm")
         if not self.ssh_keys():
             raise ComputeError("a JarvisLabs VM needs an SSH key in the account: run labagent ssh-key add --cloud jarvislabs --name labagent")
         best = offers[0]

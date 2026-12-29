@@ -17,10 +17,10 @@ params:
 ```
 
 ```bash
-labagent instance create -f workshop.yaml --dry-run      # show the steps, create nothing
-labagent instance create -f workshop.yaml
-labagent instance delete nvidia-h100-workshop             # delete needs only the name
-labagent instance create quick-test -f workshop.yaml --param hours=2      # flags win over the file
+labagent create workshop.yaml --dry-run      # show the steps, create nothing
+labagent create workshop.yaml
+labagent delete nvidia-h100-workshop             # delete needs only the name
+labagent create quick-test -f workshop.yaml --param hours=2      # flags win over the file
 ```
 
 | Key | Meaning |
@@ -28,7 +28,7 @@ labagent instance create quick-test -f workshop.yaml --param hours=2      # flag
 | `kind` | `vm` or `container`. Optional: without it, the cloud decides. If `--kind` is given too, they must be the same |
 | `name` | The instance name (state key, cloud tag). Default: the name on the command line, else the kind's own default |
 | `params` | The kind's settings, the same names as `--param`. `labagent instance kinds --json` lists them |
-| `cohort` | Optional. The group this machine is for, e.g. `cohort: "Fall workshop"`. labagent only records it (`labagent instance list --json`, `~/.labagent/instances.json`); a console that reads that record can attach the machine to it. `--cohort` on the command line wins. Up to 80 characters, one line |
+| `cohort` | Optional. The group this machine is for, e.g. `cohort: "Fall workshop"`. labagent only records it (`labagent list --json`, `~/.labagent/instances.json`); a console that reads that record can attach the machine to it. `--cohort` on the command line wins. Up to 80 characters, one line |
 | `description` | Free text for people. Ignored |
 
 Any other top-level key is an error, so a typo such as `param:` is caught instead of silently ignored. A file from an earlier release is caught the

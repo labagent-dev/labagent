@@ -89,7 +89,7 @@ class AzureProvider(HyperscalerProvider):
         skus = got.get("value") if isinstance(got, dict) else []
         sku = next((s for s in skus or [] if str(s.get("name") or "").lower() == size.lower() and s.get("resourceType", "virtualMachines") == "virtualMachines"), None)
         if not sku:
-            return f"Azure does not offer {size} in {region}. Nothing was created. See: labagent offer list --cloud azure --region {region}"
+            return f"Azure does not offer {size} in {region}. Nothing was created. See: labagent offers --cloud azure --region {region}"
         for r in sku.get("restrictions") or []:
             if str(r.get("type")) == "Location":                 # a Zone restriction still leaves other zones of the region
                 return (f"{size} is restricted for your subscription in {region} ({r.get('reasonCode') or 'restricted'}). Nothing was created. "

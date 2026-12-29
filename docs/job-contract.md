@@ -3,8 +3,8 @@
 A console (or any system that runs labagent for someone else) creates and deletes instances through two JSON documents:
 
 ```bash
-labagent instance create --job job.json --output result.json
-labagent instance delete --job job.json --output result.json
+labagent create --job job.json --output result.json
+labagent delete --job job.json --output result.json
 ```
 
 The verb comes from the command, not from the job. The job may also be YAML when its name ends in `.yaml` or `.yml`: it reads exactly as the same JSON

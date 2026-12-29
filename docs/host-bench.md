@@ -1,24 +1,26 @@
 # Benchmark a GPU machine
 
-`labagent host bench` logs in to a GPU machine over ssh, checks it, runs a **profile** and writes a result you can publish. The same profile runs on any machine, so results compare.
+`labagent audit TARGET --profile NAME` logs in to a GPU machine over ssh, checks it, runs a **profile** and writes a result you can publish. The same profile runs on any machine, so results compare.
 
 ```bash
-labagent host profiles                                        # the built-in profiles
-labagent host bench demo --profile smoke                      # what is this machine? CPU, RAM, disk, network, GPU, a tiny model
-labagent host bench demo --profile security                   # only the security part of smoke, about a minute
-labagent host bench demo --profile burn                       # about an hour: does it stay healthy and cool under load?
-labagent host bench demo --profile llm                        # how fast does it serve language models?
-labagent host bench demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
-labagent host bench demo                                      # the default profile, qwen3-8b: one model
-labagent host bench ubuntu@203.0.113.7 --price 0.53           # any machine; the price gives $ per 1M tokens
-labagent host bench demo --dry-run                            # print every command, log in nowhere
+labagent audit --help                                    # the built-in profiles
+labagent audit demo --profile smoke                      # what is this machine? CPU, RAM, disk, network, GPU, a tiny model
+labagent audit demo --profile security                   # only the security part of smoke, about a minute
+labagent audit demo --profile burn                       # about an hour: does it stay healthy and cool under load?
+labagent audit demo --profile llm                        # how fast does it serve language models?
+labagent audit demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
+labagent audit demo                                      # no profile: read only, nothing is run or downloaded
+labagent audit ubuntu@203.0.113.7 --profile llm --price 0.53   # any machine; the price gives $ per 1M tokens
+labagent audit demo --profile smoke --dry-run                            # print every command, log in nowhere
 ```
 
-The machine needs a working driver, Docker and the NVIDIA Container Toolkit: `labagent host check` says what is missing. The bench does not install those.
+It asks before a profile that puts load on the machine (`--yes` skips the question). The machine needs a working driver, Docker and the NVIDIA Container Toolkit: `labagent audit` says what is missing. The bench does not install those.
+
+The machine keeps its driver. From R580 on, the built-in profiles use the vLLM image for CUDA 13 (`v0.36.0`). With R525 to R575 they use the newest one for CUDA 12 (`v0.32.0-cu129`): labagent picks it, says so, and the result gets its own test id, because another vLLM version is another test. An image you name yourself is never changed.
 
 ## What it does on the machine
 
-1. The same checks as `labagent host check`. It stops if one fails (`--force` goes on).
+1. The same checks as `labagent audit` without a profile. It stops if one fails (`--force` goes on).
 2. The profile's steps, in order.
 3. The checks again, to find GPU errors the load caused.
 
@@ -30,7 +32,7 @@ A profile is a YAML file. Copy a built-in one and change it:
 
 ```bash
 labagent host profiles qwen3-8b > my-test.yaml
-labagent host bench demo --profile my-test.yaml
+labagent audit demo --profile my-test.yaml
 ```
 
 | Step | What it runs | Settings |
@@ -47,8 +49,8 @@ A profile may have several steps of one kind, for example two models. `needs` (`
 Small changes need no file:
 
 ```bash
-labagent host bench demo --model Qwen/Qwen3-4B                          # another model, same test
-labagent host bench demo --param vllm.concurrency=1,16,64 --param vllm.args.gpu-memory-utilization=0.95
+labagent audit demo --profile qwen3-8b --model Qwen/Qwen3-4B                          # another model, same test
+labagent audit demo --profile qwen3-8b --param vllm.concurrency=1,16,64 --param vllm.args.gpu-memory-utilization=0.95
 ```
 
 `--model` drops the pinned revision and the size check, because they belong to the profile's own model. For a gated model set `HF_TOKEN` on your computer: it is sent over ssh to the container and is in no result file.
@@ -73,14 +75,22 @@ These are measurements, not grades. It warns when a test could not run, when a P
 
 | Part | What it looks for |
 |---|---|
-| Versions | NVIDIA driver, Container Toolkit, Docker, containerd, runc and the Ubuntu kernel, against the minimum versions of [ClusterMAX](https://clustermax.semianalysis.com/) (your computer downloads the table) |
+| Critical versions | NVIDIA Container Toolkit before 1.17.8 (CVE-2025-23266) and runc before 1.1.12 (CVE-2024-21626): a container can take over the whole machine |
+| Other versions | NVIDIA driver, Container Toolkit, Docker, containerd, runc and the Ubuntu kernel, against the minimum versions of [ClusterMAX](https://clustermax.semianalysis.com/) (your computer downloads the table) |
 | Updates, restart | Security updates that wait (from the machine's own package list, which may be old), and fixes that need a restart |
 | Ports | What listens on the network besides ssh. A firewall at the provider cannot be seen |
 | ssh | Password and root logins, and other ways to decide who may log in |
 | Leftovers | ssh keys that are not on your computer, accounts with a password, login files and command history in the home folders. Files are not opened |
 | Docker, BMC | Docker's control port and socket, and whether the server's management controller is visible |
 
-Results are `fix`, `look` (only you or the provider can tell whether it is right), `ok` or `unknown`. They go to the terminal, `security.md` and `security.json`, readable only by you. **They are never in `report.md` or `result.json`, and they do not fail the run.** Send `security.md` to the provider and give them time to fix it before you write about it. It is not a complete security review.
+An old version is normal on a rented machine, so it is not a failure. Results are:
+
+- `fix`: a hole that lets someone take the machine over. Only these: the two critical versions above, Docker's control port open to the network, logins with an empty password, and a second account with root's power.
+- `look`: only you or the provider can tell whether it is right, for example an ssh key you do not know or password logins.
+- `note`: a newer version with fixes exists, or updates wait. The terminal shows one line for all of them; the details are in `security.md`.
+- `ok`, or `unknown` when it could not be read.
+
+ The findings go to the terminal, `security.md` and `security.json`, readable only by you. **They are never in `report.md` or `result.json`, and they do not fail the run.** Send `security.md` to the provider and give them time to fix it before you write about it. It is not a complete security review.
 
 ## LLM: several models
 
@@ -91,8 +101,8 @@ Results are `fix`, `look` (only you or the provider can tell whether it is right
 vLLM is the server. What sends the requests and takes the time is a separate choice:
 
 ```bash
-labagent host bench demo --profile llm --param vllm.client=aiperf    # NVIDIA AIPerf
-labagent host bench demo --profile llm --param vllm.client=both      # one after the other, on the same server
+labagent audit demo --profile llm --param vllm.client=aiperf    # NVIDIA AIPerf
+labagent audit demo --profile llm --param vllm.client=both      # one after the other, on the same server
 ```
 
 | `client` | What it is |
@@ -123,7 +133,7 @@ The report also shows heat over time: temperature, power, clock and speed in eig
 ## Metrics: Prometheus and Grafana
 
 ```bash
-labagent host bench NAME --profile burn --metrics
+labagent audit NAME --profile burn --metrics
 ```
 
 This starts three containers next to the test: NVIDIA's DCGM exporter, Prometheus and Grafana. They read temperature, memory temperature, power, clock, load and used memory of every GPU each 5 seconds. It works with every profile. The first time downloads about 1 GB.
@@ -137,7 +147,7 @@ vLLM's own metrics (queue, tokens per second) are not recorded. The exporter rea
 
 ## Results
 
-The folder (`--output`, default `./labagent-bench/PROFILE-TIME`) holds `report.md` (a page for a website), `result.json` (schema `labagent.host-bench/1`) and `raw/`, what each tool printed. The terminal shows a short table; the image digest, the model revision and every machine check are in `report.md`. The exit code is 0 when everything passed, 1 when something failed (what was measured is still written) and 2 when the run could not start.
+The folder (`--output`, default `~/.labagent/bench-results/PROFILE-TIME`) holds `report.md` (a page for a website), `result.json` (schema `labagent.host-bench/1`) and `raw/`, what each tool printed. The terminal shows a short table; the image digest, the model revision and every machine check are in `report.md`. The exit code is 0 when everything passed, 1 when something failed (what was measured is still written) and 2 when the run could not start.
 
 - **test id**: a hash of the steps. Two results with the same id ran the same test. The GPU count and driver are not in it: they are in the result.
 - Every number is the **median** of the repeats. **Spread** is the distance between the fastest and slowest repeat; above 5% the level is marked `warn`.
@@ -149,4 +159,4 @@ The folder (`--output`, default `./labagent-bench/PROFILE-TIME`) holds `report.m
 
 **Verified on 2026-12-28**, on rented machines with one GPU: the tiny model of the `smoke` profile and the whole `burn` profile (DCGM level 4, then 15 minutes of matrix math) on an RTX A6000; `burn` with `--metrics`, DCGM level 2 and 5 minutes on an A100 80GB. On that A100 the matrix math drew only 63% of the 500 W power limit, so there it is not a full load, and labagent warns about it.
 
-**Not verified yet:** the `system` step, `qwen3-8b` and `llm` on a GPU, `--metrics` next to DCGM level 4, AIPerf started by labagent (the same image and options ran by hand on both GPUs), and any machine with more than one GPU. Those are tested with a stub Docker and a made-up machine. The burn program also ran on a CPU, where it caught a wrong product, a flipped memory bit, data that arrived wrong and a GPU error put in on purpose.
+**Not verified yet:** the CUDA 12 image on a driver older than R580, the `system` step, `qwen3-8b` and `llm` on a GPU, `--metrics` next to DCGM level 4, AIPerf started by labagent (the same image and options ran by hand on both GPUs), and any machine with more than one GPU. Those are tested with a stub Docker and a made-up machine. The burn program also ran on a CPU, where it caught a wrong product, a flipped memory bit, data that arrived wrong and a GPU error put in on purpose.

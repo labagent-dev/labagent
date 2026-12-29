@@ -20,7 +20,7 @@ function deps() {
   const runner: Runner = { id: 'local', submit: vi.fn(async (id: string) => { submitted.push(id); return { runId: `r-${id}` }; }) };
   return { runner, now: () => clock.t, submitted };
 }
-const COHORT = { name: 'Oct RAG', lab: 'rag-ide', platform: 'local', startsAt: '2026-10-20T00:00:00Z', endsAt: '2026-10-30T00:00:00Z', budgetDollars: 50, maxHours: 4, learners: 'l@example.com\nl2@example.com' };
+const COHORT = { name: 'Oct IDE', lab: 'web-ide', platform: 'local', startsAt: '2026-10-20T00:00:00Z', endsAt: '2026-10-30T00:00:00Z', budgetDollars: 50, maxHours: 4, learners: 'l@example.com\nl2@example.com' };
 
 beforeEach(async () => { await freshDb(); await seedBasics(); await execute('DELETE FROM cohorts'); clock.t = Date.parse('2026-10-24T12:00:00Z'); });
 const code = (p: Promise<unknown>) => p.then(() => 0, (e: ServiceError) => e.status);
@@ -68,50 +68,50 @@ describe('createCohort', () => {
 describe('launchSelf', () => {
   it('starts a free solo lab and dispatches one job', async () => {
     const d = deps();
-    const inst = await launchSelf(learner(), { lab: 'rag-ide', platform: 'local' }, d);
+    const inst = await launchSelf(learner(), { lab: 'web-ide', platform: 'local' }, d);
     expect(inst).toMatchObject({ owner_id: 'l1', status: 'launching', platform: 'local', hours: 4 });
     expect(d.submitted).toHaveLength(1);
   });
   it('stops a duplicate', async () => {
     const d = deps();
-    await launchSelf(learner(), { lab: 'rag-ide', platform: 'local' }, d);
-    expect(await code(launchSelf(learner(), { lab: 'rag-ide', platform: 'local' }, d))).toBe(409);
+    await launchSelf(learner(), { lab: 'web-ide', platform: 'local' }, d);
+    expect(await code(launchSelf(learner(), { lab: 'web-ide', platform: 'local' }, d))).toBe(409);
     expect(d.submitted).toHaveLength(1);
   });
   it('refuses a paid platform without a cohort for learners', async () => {
-    expect(await code(launchSelf(learner(), { lab: 'rag-ide', platform: 'modal' }, deps()))).toBe(403);
+    expect(await code(launchSelf(learner(), { lab: 'web-ide', platform: 'modal' }, deps()))).toBe(403);
   });
   it('refuses a platform the lab does not support, and unknown labs', async () => {
-    expect(await code(launchSelf(learner(), { lab: 'rag-ide', platform: 'azure' }, deps()))).toBe(400);
+    expect(await code(launchSelf(learner(), { lab: 'web-ide', platform: 'azure' }, deps()))).toBe(400);
     expect(await code(launchSelf(learner(), { lab: 'nope' }, deps()))).toBe(404);
   });
   it('runs a cohort lab with the cohort platform and hour cap', async () => {
     const c = await createCohort(instructor(), { ...COHORT, platform: 'modal', maxHours: 3 });
-    const inst = await launchSelf(learner(), { lab: 'rag-ide', cohortId: c.id }, deps());
+    const inst = await launchSelf(learner(), { lab: 'web-ide', cohortId: c.id }, deps());
     expect(inst).toMatchObject({ platform: 'modal', hours: 3, cohort_id: c.id });
     expect(inst.cost_estimate_cents).toBe(90);      // 2h * $0.45
   });
   it('hides a cohort from learners who are not enrolled', async () => {
     const c = await createCohort(instructor(), { ...COHORT, learners: 'someone@example.com' });
-    expect(await code(launchSelf(learner(), { lab: 'rag-ide', cohortId: c.id }, deps()))).toBe(404);
+    expect(await code(launchSelf(learner(), { lab: 'web-ide', cohortId: c.id }, deps()))).toBe(404);
   });
   it('respects the cohort window', async () => {
     const c = await createCohort(instructor(), COHORT);
     clock.t = Date.parse('2026-10-19T00:00:00Z');
-    expect(await code(launchSelf(learner(), { lab: 'rag-ide', cohortId: c.id }, deps()))).toBe(409);
+    expect(await code(launchSelf(learner(), { lab: 'web-ide', cohortId: c.id }, deps()))).toBe(409);
     clock.t = Date.parse('2026-11-02T00:00:00Z');
-    expect(await code(launchSelf(learner(), { lab: 'rag-ide', cohortId: c.id }, deps()))).toBe(409);
+    expect(await code(launchSelf(learner(), { lab: 'web-ide', cohortId: c.id }, deps()))).toBe(409);
   });
   it('stops at the budget cap', async () => {
     const c = await createCohort(instructor(), { ...COHORT, platform: 'modal', budgetDollars: 1 });
-    await launchSelf(learner('l1'), { lab: 'rag-ide', cohortId: c.id }, deps());          // $0.90 of $1.00
-    const e = await launchSelf(learner('l2'), { lab: 'rag-ide', cohortId: c.id }, deps()).catch(e => e);
+    await launchSelf(learner('l1'), { lab: 'web-ide', cohortId: c.id }, deps());          // $0.90 of $1.00
+    const e = await launchSelf(learner('l2'), { lab: 'web-ide', cohortId: c.id }, deps()).catch(e => e);
     expect(e.status).toBe(409);
     expect(e.message).toMatch(/budget cap/);
   });
   it('marks the instance and job failed when the runner is down', async () => {
     const d = deps(); d.runner.submit = async () => { throw new Error('GitHub refused the dispatch (HTTP 401)'); };
-    const inst = await launchSelf(learner(), { lab: 'rag-ide', platform: 'local' }, d);
+    const inst = await launchSelf(learner(), { lab: 'web-ide', platform: 'local' }, d);
     expect(inst.status).toBe('failed');
   });
 });
@@ -152,7 +152,7 @@ describe('launchCohort', () => {
 
 describe('destroy, extend, reset, offboard', () => {
   async function running(actor = learner(), d = deps()) {
-    const inst = await launchSelf(actor, { lab: 'rag-ide', platform: 'local' }, d);
+    const inst = await launchSelf(actor, { lab: 'web-ide', platform: 'local' }, d);
     const job = (await queryFirst<Job>('SELECT * FROM jobs WHERE instance_id = ?', [inst.id]))!;
     await applyResult(job.id, { command: 'launch', status: 'ok', summary: { outputs: { learners: { x: { url: 'https://u' } } } }, secrets: [{ user: 'x', kind: 'ide_password', ciphertext: 'QQ==' }] });
     await execute("UPDATE instances SET started_at=?, expires_at=? WHERE id=?", [new Date(clock.t).toISOString(), new Date(clock.t + 2 * 3600_000).toISOString(), inst.id]);
@@ -218,7 +218,7 @@ describe('visibility', () => {
     const d = deps();
     const c = await createCohort(instructor(), COHORT);
     await launchCohort(instructor(), c.id, d);                                  // l1 and l2 each get one
-    await launchSelf(learner('l1'), { lab: 'rag-ide', platform: 'local' }, d);
+    await launchSelf(learner('l1'), { lab: 'web-ide', platform: 'local' }, d);
     expect((await listInstances(learner('l1'))).length).toBe(2);
     expect((await listInstances(learner('l2'))).length).toBe(1);
     expect((await listInstances(instructor('i1'))).length).toBe(2);       // the cohort's two, not l1's solo lab
@@ -236,7 +236,7 @@ describe('visibility', () => {
   });
   it('cost report compares spend with the cap', async () => {
     const c = await createCohort(instructor(), { ...COHORT, platform: 'modal', budgetDollars: 2 });
-    await launchSelf(learner('l1'), { lab: 'rag-ide', cohortId: c.id }, deps());
+    await launchSelf(learner('l1'), { lab: 'web-ide', cohortId: c.id }, deps());
     expect(await cohortCost(instructor())).toEqual([expect.objectContaining({ spent_cents: 90, cap_cents: 200, pct: 45 })]);
   });
   it('admin screens refuse everyone else', async () => {
@@ -249,12 +249,12 @@ describe('visibility', () => {
   });
   it('instance logs are for people who can see the instance', async () => {
     const d = deps();
-    const inst = await launchSelf(learner(), { lab: 'rag-ide', platform: 'local' }, d);
+    const inst = await launchSelf(learner(), { lab: 'web-ide', platform: 'local' }, d);
     expect(await code(instanceLog(learner('l2'), inst.id))).toBe(404);
     expect((await instanceLog(learner(), inst.id)).status).toBe('submitted');
   });
   it('filters events by action and actor', async () => {
-    await launchSelf(learner(), { lab: 'rag-ide', platform: 'local' }, deps());
+    await launchSelf(learner(), { lab: 'web-ide', platform: 'local' }, deps());
     expect((await listEvents(admin, { action: 'instance.' })).every(e => e.action.startsWith('instance.'))).toBe(true);
     expect((await listEvents(admin, { actor: 'l1@example.com' })).length).toBeGreaterThan(0);
     expect(await listEvents(admin, { actor: 'nobody@example.com' })).toEqual([]);

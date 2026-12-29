@@ -9,7 +9,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-MIN_BRANCH = 580                # the CUDA 13 builds of vLLM need R580 or newer (docs.vllm.ai, deployment/docker, read 2026-12-28)
+CUDA13_BRANCH = 580             # every CUDA 13 build runs from this driver branch on, and every CUDA 12 build from the next line's
+MIN_BRANCH = 525                # (docs.nvidia.com/deploy/cuda-compatibility, minor version compatibility, read 2026-12-29)
 STANDALONE_FM = 620             # from this driver branch on, Fabric Manager has its own version number
 MIN_DISK_GB = 100
 DRIVER_DOCS = "https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/"
@@ -181,10 +182,10 @@ def _pci_and_driver(f, sections, add) -> None:
         add("gpus", "ok", f"{count}, {round((gpus[0]['memory_mib'] or 0) / 1024)} GB each")
     branch, kind = _branch(f["driver"]), f"{f['kernel_module']} kernel module" if f["kernel_module"] else "kernel module type unknown"
     if branch is not None and branch < MIN_BRANCH:
-        add("driver", "warn", f"driver {f['driver']} ({kind}) is older than R{MIN_BRANCH}, which current vLLM images need",
+        add("driver", "warn", f"driver {f['driver']} ({kind}) is older than R{MIN_BRANCH}, too old for CUDA 12 containers",
             install)
     else:
-        add("driver", "ok", f"driver {f['driver']}, {kind}")
+        add("driver", "ok", f"driver {f['driver']}, {kind}" + (f". Runs CUDA 12 containers, CUDA 13 needs R{CUDA13_BRANCH}" if branch is not None and branch < CUDA13_BRANCH else ""))
 
 
 def _gpus(f, add) -> None:

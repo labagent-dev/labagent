@@ -62,7 +62,7 @@ def test_launch_asks_runpod_for_its_own_jupyter_and_reports_the_proxy_url_and_pa
     assert row["url"] == "https://pod1-8888.proxy.runpod.net" and row["login_url"] == f"{row['url']}/?token={row['token']}"
     text = "\n".join(lines)
     assert f"URL       {row['url']}" in text and f"Password  {row['token']}" in text and "NOT deleted automatically" in text
-    assert "instance delete t" in text and "answers" in text
+    assert "labagent delete t" in text and "answers" in text
 
 
 def test_nothing_is_installed_and_the_pod_is_never_logged_in_to(home):  # noqa: F811

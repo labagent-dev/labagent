@@ -1,4 +1,4 @@
-"""`labagent offer list` and `labagent ssh-key list`: parsing, filtering, output shape and exit codes, against a fake API."""
+"""`labagent offers` and `labagent ssh-key list`: parsing, filtering, output shape and exit codes, against a fake API."""
 import base64
 import json
 from urllib.parse import parse_qs, urlparse
@@ -148,7 +148,7 @@ def test_ssh_keys_never_carry_key_material():
 def test_the_pack_check_still_refuses_with_a_menu_that_points_at_offers():
     p, _ = provider()
     spec = providers.HostSpec(name="x", instance_type="H100", vendor="alpha", region="nowhere")
-    with pytest.raises(StepError, match=r"not available on alpha in nowhere.*vendor=alpha region=us-1 \$1.99/h.*labagent offer list --cloud shadeform --type H100"):
+    with pytest.raises(StepError, match=r"not available on alpha in nowhere.*vendor=alpha region=us-1 \$1.99/h.*labagent offers --cloud shadeform --type H100"):
         p.validate(spec)
 
 
@@ -197,7 +197,7 @@ def test_table_shows_the_next_command_and_the_os_images(api, capsys):
     assert cli.main(["offer", "list", "--cloud", "shadeform", "--gpu", "H100"]) == 0
     out = capsys.readouterr().out
     assert "alpha" in out and OS_A in out and f"{OS_A}, {OS_B}" in out
-    assert "labagent instance create <name> --cloud shadeform --gpu H100 --param vendor=alpha --param region=us-1" in out
+    assert "labagent create <name> --cloud shadeform --gpu H100 --param vendor=alpha --param region=us-1" in out
     assert out.index("alpha") < out.index("beta")                              # cheapest first
 
 
@@ -233,7 +233,7 @@ def test_the_next_command_is_safe_to_paste_into_a_shell(monkeypatch, capsys):
     evil = {"instance_types": [shape("a;touch${IFS}pwned", "H100", "H100", 1, 100, [("us-1", True, "on_demand")])]}
     monkeypatch.setitem(providers.PROVIDERS, "shadeform", lambda: ShadeformProvider(http=Fake(types=evil)))
     cli.main(["offer", "list", "--cloud", "shadeform"])
-    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("labagent instance create"))
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("labagent create"))
     assert "'vendor=a;touch${IFS}pwned'" in line                               # one quoted word, not a command
 
 

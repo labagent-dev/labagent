@@ -15,7 +15,7 @@ let n = 0;
 async function inst(o: { platform: string; cents: number; at: string; status?: string; cohort?: string | null; hourly?: number | null; lab?: string }) {
   const id = `m${++n}`;
   await execute(`INSERT INTO instances (id, owner_id, cohort_id, lab_slug, labagent_name, platform, status, hours, hourly_cents, cost_estimate_cents, created_at, updated_at)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [id, 'a1', o.cohort ?? null, o.lab ?? 'rag-ide', `lab-${id}`, o.platform, o.status ?? 'destroyed', 4, o.hourly ?? null, o.cents, o.at, o.at]);
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [id, 'a1', o.cohort ?? null, o.lab ?? 'web-ide', `lab-${id}`, o.platform, o.status ?? 'destroyed', 4, o.hourly ?? null, o.cents, o.at, o.at]);
   return id;
 }
 
@@ -70,8 +70,8 @@ describe('the admin overview', () => {
   });
 
   it('lists the cohorts that spent most against their cap, and counts only cohorts that are running now', async () => {
-    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,budget_cap_cents,created_at) VALUES ('cA','Big','i1','rag-ide','local','2026-11-01T00:00:00Z','2026-12-01T00:00:00Z',10000,'2026-10-01T00:00:00Z')");
-    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,budget_cap_cents,created_at) VALUES ('cB','Old','i1','rag-ide','local','2026-09-01T00:00:00Z','2026-09-05T00:00:00Z',5000,'2026-08-01T00:00:00Z')");
+    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,budget_cap_cents,created_at) VALUES ('cA','Big','i1','web-ide','local','2026-11-01T00:00:00Z','2026-12-01T00:00:00Z',10000,'2026-10-01T00:00:00Z')");
+    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,budget_cap_cents,created_at) VALUES ('cB','Old','i1','web-ide','local','2026-09-01T00:00:00Z','2026-09-05T00:00:00Z',5000,'2026-08-01T00:00:00Z')");
     await execute("INSERT INTO enrollments (id,cohort_id,learner_email,created_at) VALUES ('e1','cA','x@example.com','2026-11-01T00:00:00Z'), ('e2','cA','y@example.com','2026-11-01T00:00:00Z'), ('e3','cB','x@example.com','2026-09-01T00:00:00Z')");
     await inst({ platform: 'lambda', cents: 8000, at: '2026-11-10T08:00:00Z', cohort: 'cA' });
     await inst({ platform: 'lambda', cents: 1000, at: '2026-09-02T08:00:00Z', cohort: 'cB' });
@@ -117,7 +117,7 @@ describe('the demo history for screenshots', () => {
 
   it('adds fictional history that cannot reach a real cloud, shows up on the overview, and removes only what it added', async () => {
     // rows that belong to someone else, including ones whose ids start with "demo-" (npm run seed:users makes demo-class)
-    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,created_at) VALUES ('demo-class','Demo cohort','i1','rag-ide','local','2026-11-01T00:00:00Z','2099-01-01T00:00:00Z','2026-11-01T00:00:00Z')");
+    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,created_at) VALUES ('demo-class','Demo cohort','i1','web-ide','local','2026-11-01T00:00:00Z','2099-01-01T00:00:00Z','2026-11-01T00:00:00Z')");
     await execute("INSERT INTO enrollments (id,cohort_id,learner_email,created_at) VALUES ('demo-enrollment','demo-class','s@example.com','2026-11-01T00:00:00Z')");
     const count = async (t: string) => (await query<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t}`))[0].n;
     const before = { cohorts: await count('cohorts'), enrollments: await count('enrollments'), instances: await count('instances') };

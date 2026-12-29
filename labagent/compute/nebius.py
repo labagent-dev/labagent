@@ -399,7 +399,7 @@ class NebiusProvider(Provider):
         if not offers:
             menu = "; ".join(f"{o.instance_type} ${o.hourly_usd:.2f}/h" for o in self.offers(OfferQuery())[:6]) or "none"
             raise ComputeError(f"{spec.instance_type} is not offered in the Nebius project's region {region}. Offered there: {menu}. "
-                               f"See all: labagent offer list --cloud nebius")
+                               f"See all: labagent offers --cloud nebius")
         if spec.os_image and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", spec.os_image):
             raise ComputeError(f"image family '{spec.os_image}' does not look like a Nebius image family, for example {DEFAULT_IMAGE}")
         best = offers[0]

@@ -1,4 +1,4 @@
-"""`labagent host check|bench TARGET`: log in to a GPU machine, say whether it is ready, measure it. `check` changes nothing on it."""
+"""`labagent audit|bench TARGET`: log in to a GPU machine, say whether it is ready, measure it. `check` changes nothing on it."""
 from __future__ import annotations
 
 import json
@@ -45,7 +45,7 @@ def add_parsers(sub) -> None:
     b.add_argument("--force", action="store_true", help="Go on when the machine check or a step fails")
     b.add_argument("--metrics", action="store_true", help="Also record temperature, power, clock and memory with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg")
     b.add_argument("--dry-run", action="store_true", help="Print every command and stop. Logs in nowhere")
-    b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ./labagent-bench/PROFILE-TIME)")
+    b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ~/.labagent/bench-results/PROFILE-TIME)")
     b.add_argument("--json", action="store_true", help="Print the result as JSON instead of the table")
     b.add_argument("--color", choices=("auto", "always", "never"), default="auto", help="Colour: auto = only on a terminal, never with NO_COLOR set")
     p = hv.add_parser("profiles", help="The built-in benchmark profiles. With a NAME: its YAML, to copy and change")
@@ -65,7 +65,7 @@ def _instance(name: str) -> Tuple[str, str, int, Optional[str]]:
     entry = instances.get(name)
     kind_id = instances.kind_of(entry) if entry else None
     if not kind_id:
-        raise HostError(f"{name!r} is not an instance created from this machine. Give user@address, or see: labagent instance list")
+        raise HostError(f"{name!r} is not an instance created from this machine. Give user@address, or see: labagent list")
     kind = kinds.get(kind_id)
     st = load_state(kind.store, name)
     if not st.get("ip"):
@@ -116,7 +116,7 @@ def collect(target: str, port: Optional[int] = None, key: Optional[str] = None, 
 
 def text(doc: Dict[str, Any], con: Console) -> str:
     s, wide = con.s, max(len(c["id"]) for c in doc["checks"])
-    lines = [s(f"Host check {con.sym['dot']} {doc['target']}", "bold"), ""]
+    lines = [s(f"{'Audit' if doc['command'] == 'audit' else 'Host check'} {con.sym['dot']} {doc['target']}", "bold"), ""]
     for c in doc["checks"]:
         sym, tone = _MARK[c["status"]]
         lines.append(f"  {s(con.sym[sym].ljust(2), tone)} {s(c['status'].ljust(7), tone)} {c['id']:{wide}}  {c['summary']}")
@@ -130,6 +130,127 @@ def text(doc: Dict[str, Any], con: Console) -> str:
         verdict = s("Not ready", "red", "bold")
         extra.insert(0, f"{n['fail']} to fix")
     return "\n".join(lines + ["", verdict + (f": {', '.join(extra)}" if extra else "")])
+
+
+AUDIT = """\
+labagent audit [TARGET] [--profile NAME|FILE]
+
+Check a GPU machine: driver, GPU errors, Docker, disk, open ports, known critical holes. Read only, it changes nothing.
+TARGET is user@address or the name of a machine you rented. With one rented machine you can leave it out.
+
+A profile runs a test. It downloads containers and puts load on the machine, so labagent asks first:
+
+{profiles}
+
+  labagent audit                                   the machine you rented
+  labagent audit ubuntu@203.0.113.7                any machine you can ssh to
+  labagent audit demo --profile smoke
+  labagent audit demo --profile my-test.yaml       your own test: let Claude write the file
+
+  --profile NAME|FILE   the test to run, or several: smoke,burn
+  --dry-run             print every command of the test and stop
+  --yes                 do not ask before a load test
+  --port N, --key FILE  the ssh port and private key, when the usual ones do not work
+
+Every setting: labagent host bench --help
+"""
+SHOWN = ("smoke", "burn", "llm")
+
+
+def audit_help() -> str:
+    return AUDIT.format(profiles="\n".join(f"  {n:7}{profile.load(n)['description']}" for n in SHOWN))
+
+
+def _audit_args(argv: List[str]):
+    """TARGET and the settings of `host bench` and `host check`. The help text names the few that matter."""
+    from ..cli import _Parser
+    p = _Parser(prog="labagent audit", add_help=False)
+    p.add_argument("target", nargs="?")
+    p.add_argument("--port", type=int)
+    p.add_argument("--key")
+    p.add_argument("--profile")
+    p.add_argument("--yes", action="store_true")
+    for flag in ("--dry-run", "--json", "--force", "--metrics", "--speed"):
+        p.add_argument(flag, action="store_true")
+    for flag in ("--model", "--provider", "--output"):
+        p.add_argument(flag)
+    p.add_argument("--param", action="append", default=[])
+    p.add_argument("--price", type=float)
+    p.add_argument("--min-disk", type=int, default=check.MIN_DISK_GB)
+    p.add_argument("--color", choices=("auto", "always", "never"), default="auto")
+    return p.parse_args(argv)
+
+
+def run_audit(argv: List[str], ssh=None, **clock) -> int:
+    """0 nothing wrong, 1 something to fix, 2 could not run."""
+    if any(a in ("-h", "--help") for a in argv):
+        print(audit_help(), end="")
+        return 0
+    args = _audit_args(argv)
+    say = lambda m: print(m, file=sys.stderr, flush=True)       # noqa: E731
+    try:
+        prof = profile.load(args.profile, args.model, args.param) if args.profile else None
+        if not prof:
+            unused = [f"--{k}" for k in ("model", "param", "price", "provider", "metrics", "force", "dry_run") if getattr(args, k)]
+            if unused:
+                raise HostError(f"{', '.join(unused).replace('_', '-')} needs a test: add --profile smoke, for example")
+        if prof and args.dry_run:
+            print(bench.plan(prof, args.metrics))
+            return 0
+        if not args.target:
+            from .. import short
+            args.target = short.only_machine()
+            if not args.target:
+                return short._which("Audit which one? labagent audit NAME, or labagent audit user@address")
+            say(f"Your one rented machine: {args.target}")
+        if prof and any(s["use"] != "security" for s in prof["steps"]) and not args.yes:
+            say(f"{prof['name']}: {prof['description']}.\nThis downloads containers and puts load on {args.target}. Work running there will slow down or fail.")
+            if not sys.stdin.isatty():
+                raise HostError("no terminal to ask on: add --yes to run it")
+            if input("Run it? [y/N] ").strip().lower() not in ("y", "yes"):
+                say("Nothing was run.")
+                return 2
+    except (EOFError, ValueError, OSError) as e:
+        say(f"error: {e or 'no answer'}")
+        return 2
+    return run_bench(args, ssh, **clock) if prof else _read_only(args, ssh)
+
+
+def _read_only(args, ssh=None) -> int:
+    """The host check and the security check in one answer."""
+    say = lambda m: print(m, file=sys.stderr, flush=True)       # noqa: E731
+    try:
+        if args.port is not None and not 0 < args.port < 65536:
+            raise HostError("--port must be between 1 and 65535")
+        say(f"Reading {args.target}, about a minute. Nothing on it is changed")
+        runner, out = login(args.target, args.port, args.key, ("SPEED=1 " if args.speed else "") + "bash -s", check.script(), TIMEOUT_S, ssh)
+        host = check.evaluate(check.parse(out), args.min_disk)
+    except (StepError, ValueError) as e:
+        if args.json:
+            print(json.dumps({"command": "audit", "target": args.target, "error": str(e)}, indent=2))
+        else:
+            say(f"error: {e}")
+        return 2
+    found, missing = None, None
+    try:
+        rc, out, err = runner.run("bash -s", stdin=security.script(), timeout=TIMEOUT_S)
+        if rc != 0:
+            raise HostError((err.strip().splitlines() or [f"exit code {rc}"])[-1][:300])
+        found = security.evaluate(check.parse(out), security.fetch(state_dir().parent / "minimum-versions.json"), _my_keys(args.key))
+    except (StepError, ValueError) as e:
+        missing = str(e)
+    doc = {"command": "audit", "target": args.target, "labagent": __version__,
+           "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **host, "security": found, "security_error": missing}
+    if args.output:
+        _private(Path(args.output), json.dumps(doc, indent=2))
+    if args.json:
+        print(json.dumps(doc, indent=2))
+    else:
+        con = Console(sys.stdout, args.color)
+        print(text(doc, con) + "\n")
+        print(report.security_text(found, security.verdict(found), con, saved=False) if found is not None else f"Security  not checked: {missing}\n")
+        print(f"Test it under load: labagent audit {args.target} --profile smoke")
+    return 0 if doc["ready"] and not any(f["status"] == "fix" for f in found or []) else 1
 
 
 def run(args, ssh=None) -> int:
@@ -164,7 +285,7 @@ def _again(args) -> Optional[str]:
     """The command that repeats this test elsewhere, for the report. None for a profile file: a reader does not have it."""
     if args.profile not in profile.names():
         return None
-    words = ["labagent", "host", "bench", "user@address", "--profile", args.profile] + (["--model", args.model] if args.model else [])
+    words = ["labagent", "audit", "user@address", "--profile", args.profile] + (["--model", args.model] if args.model else [])
     for p in args.param:
         if not p.startswith("vllm.cache="):                     # a folder on this machine, and not part of the test
             words += ["--param", p]
@@ -219,7 +340,7 @@ def run_bench(args, ssh=None, **clock) -> int:
             print(bench.plan(prof, args.metrics))
             return 0
         now = datetime.now(timezone.utc)
-        folder = Path(args.output or f"labagent-bench/{prof['name']}-{now:%Y%m%d-%H%M%S}")
+        folder = Path(args.output) if args.output else state_dir().parent / "bench-results" / f"{prof['name']}-{now:%Y%m%d-%H%M%S}"
         if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
             raise HostError(f"{folder} already exists and is not empty")
         price = args.price or _price(args.target)

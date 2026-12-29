@@ -28,7 +28,7 @@ beforeEach(async () => { await freshDb(); await seedBasics(); });
 afterEach(() => { vi.unstubAllEnvs(); });
 
 async function queued(type: 'launch' | 'destroy' = 'launch', instanceId = 'x1') {
-  const { job: j } = await createJob({ type, input: { command: type, pack: 'rag-ide', name: `lab-${instanceId}` }, runner: 'local', createdBy: 'i1', instanceId });
+  const { job: j } = await createJob({ type, input: { command: type, pack: 'web-ide', name: `lab-${instanceId}` }, runner: 'local', createdBy: 'i1', instanceId });
   await dispatchJob(j.id, runner);
   return j.id;
 }

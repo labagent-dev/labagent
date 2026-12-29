@@ -1,4 +1,4 @@
-"""The vm kind (`labagent instance create --kind vm`, or a VM cloud): one JupyterLab per slice of a rented GPU (NVIDIA MIG), each in its own Docker container.
+"""The vm kind (`labagent create --kind vm`, or a VM cloud): one JupyterLab per slice of a rented GPU (NVIDIA MIG), each in its own Docker container.
 GPUs without MIG (GeForce, such as the RTX 5090) can instead be shared by several labs: mode=shared.
 
 `launch` rents a GPU VM, splits every GPU into MIG slices, starts one container per slice with its own JupyterLab and random
@@ -450,7 +450,7 @@ class GpuNotebooks(Kind):
             where = f" in {providers.AREAS[area][0]}" if area in providers.AREAS else ""
             under = f" at ${ceiling:.2f}/h or less" if ceiling else ""
             raise StepError(f"no {p['instance_type']} is available{where}{under} right now. Capacity changes within minutes: try again, or choose another "
-                            f"location or GPU. To see what exists: labagent offer list --cloud {cloud} --type {p['instance_type']}")
+                            f"location or GPU. To see what exists: labagent offers --cloud {cloud} --type {p['instance_type']}")
         ctx.log(f"  {cloud}: the cheapest of {len(found)} available is {found[0].vendor} in {found[0].region} at ${found[0].hourly_usd:.2f}/h")
         return found[0]                                                   # offers come cheapest first
 
@@ -514,7 +514,7 @@ class GpuNotebooks(Kind):
             raise StepError(f"{info['gpu_type']} has no MIG, so it cannot be split into isolated slices. To put several labs on it anyway, "
                             "with no isolation between them, set mode=shared and labs=N")
         ending = (f"deleted by the cloud after {spec.hours} h" if prov.auto_delete else
-                  f"NOT deleted by {self._cloud(ctx)} (it has no such setting): it bills until you run `labagent instance delete {ctx.name}`")
+                  f"NOT deleted by {self._cloud(ctx)} (it has no such setting): it bills until you run `labagent delete {ctx.name}`")
         ctx.log(f"  {self._cloud(ctx)}: {spec.instance_type} from {spec.vendor or self._cloud(ctx)} in {spec.region} at ${info['hourly_cents'] / 100:.2f}/h, "
                 + ending)
         if self._jupyter(ctx) and ctx.params.get("mode") == "shared":
@@ -615,8 +615,8 @@ class GpuNotebooks(Kind):
                f"{st.get('ssh_user') or 'root'}@{st['ip']}")
         gpu = f"{st.get('gpu_count') or '?'} x {st.get('gpu') or 'GPU'}" if st.get("gpu") else "GPU (not read)"
         when = f"at about {st['expires_utc']}" if st.get("expires_utc") else f"after the {p['hours']} hours you set"
-        ending = (f"deleted automatically {when}. Stop it sooner: labagent instance delete {ctx.name}" if st.get("auto_delete", True) else
-                  f"NOT deleted automatically: it bills until you run: labagent instance delete {ctx.name}  (planned end {when})")
+        ending = (f"deleted automatically {when}. Stop it sooner: labagent delete {ctx.name}" if st.get("auto_delete", True) else
+                  f"NOT deleted automatically: it bills until you run: labagent delete {ctx.name}  (planned end {when})")
         ctx.log("")
         ctx.log(f"GPU VM ready: {gpu}, ssh only (nothing installed; add --app jupyter for JupyterLab)")
         ctx.log(f"VM {st['ip']} ({self._cloud(ctx)}), {ending}")
@@ -808,9 +808,9 @@ class GpuNotebooks(Kind):
             ctx.log(f"GPU labs ready: {len(rows)} x JupyterLab, one Docker container per {st['profile']} slice of {st.get('gpu') or 'the GPU'}")
         when = f"at about {st['expires_utc']}" if st.get("expires_utc") else f"after the {p['hours']} hours you set"
         if st.get("auto_delete", True):
-            ctx.log(f"VM {st['ip']} ({self._cloud(ctx)}), deleted automatically {when}. Stop it sooner: labagent instance delete {ctx.name}")
+            ctx.log(f"VM {st['ip']} ({self._cloud(ctx)}), deleted automatically {when}. Stop it sooner: labagent delete {ctx.name}")
         else:
-            ctx.log(f"VM {st['ip']} ({self._cloud(ctx)}) is NOT deleted automatically: it bills until you run: labagent instance delete {ctx.name}"
+            ctx.log(f"VM {st['ip']} ({self._cloud(ctx)}) is NOT deleted automatically: it bills until you run: labagent delete {ctx.name}"
                     f"  (planned end {when})")
         ctx.log("Each learner opens their own link. The token in it is the login." if p["show_passwords"] == "yes"
                 else "Each learner has a token, kept out of this report. It is in the credentials file below.")
@@ -843,7 +843,7 @@ class GpuNotebooks(Kind):
         lines += [ui.kv("VM", f"{st['ip']}  {ui.sym['dot']}  {self._cloud(ctx)}{price}"),
                   ui.kv("Expires", f"{when}  " + s("(the cloud deletes the VM)", "gray")) if st.get("auto_delete", True)
                   else ui.kv("Billing", s(f"until you destroy it (planned end {when}, not enforced by {self._cloud(ctx)})", "red")),
-                  ui.kv("Stop", s(f"labagent instance delete {ctx.name}", "cyan")), "",
+                  ui.kv("Stop", s(f"labagent delete {ctx.name}", "cyan")), "",
                   s("Each learner opens their own link. The token in it is the login." if p["show_passwords"] == "yes"
                     else "Each learner has a token, kept out of this report. It is in the credentials file.", "gray")]
         for r in rows:
@@ -912,14 +912,14 @@ class GpuNotebooks(Kind):
             return {"action": "nothing", "detail": "nothing was rented"}           # the check stops before anything exists
         if st.get("ready"):
             return {"action": "kept", "host_id": hid, "detail": "this lab was working before this run, so it was left running. "
-                    f"Stop it: labagent instance delete {ctx.name}"}
+                    f"Stop it: labagent delete {ctx.name}"}
         if flag(ctx.params["keep_on_failure"]):
             ctx.log("  keep_on_failure is on: the VM is still running and billing")
-            return {"action": "kept", "host_id": hid, "detail": f"keep_on_failure is on. Stop it: labagent instance delete {ctx.name}"}
+            return {"action": "kept", "host_id": hid, "detail": f"keep_on_failure is on. Stop it: labagent delete {ctx.name}"}
         ctx.log("  the launch failed: deleting the GPU VM so it stops billing")
         try:
             gone = self._release(ctx)
         except StepError as e:
             return {"action": "failed", "host_id": hid, "detail": f"could not delete the VM ({str(e)[:200]}). Delete it in the cloud's console "
-                    f"or run: labagent instance delete {ctx.name}"}
+                    f"or run: labagent delete {ctx.name}"}
         return {"action": "deleted" if gone else "nothing", "host_id": gone or hid}

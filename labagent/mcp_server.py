@@ -141,7 +141,7 @@ def instance_argv(verb: str, args: Dict[str, Any]) -> List[str]:
 
 
 def shown(argv: List[str]) -> str:
-    return "labagent " + " ".join(shlex.quote(a) for a in argv)
+    return "labagent " + " ".join(shlex.quote(a) for a in (argv[1:] if argv[:1] == ["instance"] else argv))
 
 
 def scrub(text: str, lines: int = 15) -> str:

@@ -170,7 +170,7 @@ def test_the_styled_report_says_everything_the_plain_one_does(home):
     styled = strip_ansi(out.getvalue())
     st = load_state("gpu-notebooks", "t")
     plain_text = "\n".join(plain)
-    for must in ([f"lab-{i:02d}" for i in range(1, 8)] + [st["domain"], st["credentials_file"], st["login_file"], "labagent instance delete t"]):
+    for must in ([f"lab-{i:02d}" for i in range(1, 8)] + [st["domain"], st["credentials_file"], st["login_file"], "labagent delete t"]):
         assert must in plain_text and must in styled, must
     # every link with its token, and the shell password, appear in both
     import csv
@@ -200,7 +200,7 @@ def test_a_failed_step_shows_a_cross_and_the_error_card(home, capsys):
     ui.close()
     text = strip_ansi(out.getvalue())
     assert env.status == "failed" and "✖ failed after" in text and "cannot enable MIG on GPU 0" in text
-    assert "step setup failed" in text and "labagent instance delete t" in text and "Run the same command again to resume" in text
+    assert "step setup failed" in text and "labagent delete t" in text and "Run the same command again to resume" in text
 
 
 def test_shared_mode_titles_do_not_talk_about_slices(home):
@@ -292,7 +292,7 @@ def test_a_failure_before_any_step_ran_does_not_name_a_step():
     cli._finish(con, Envelope(command="launch").fail("unknown parameter(s) for gpu-notebooks: profile"), "gpu-notebooks", "launch", "demo", False, True)
     text = strip_ansi(out.getvalue())
     assert "launch stopped before any step ran" in text and "step ?" not in text
-    assert "unknown parameter(s) for gpu-notebooks: profile" in text and "labagent instance delete demo" in text
+    assert "unknown parameter(s) for gpu-notebooks: profile" in text and "labagent delete demo" in text
 
 
 # ---- quiet by default: only the offer line (machine and price) shows while a step runs ----

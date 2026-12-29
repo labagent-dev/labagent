@@ -1,4 +1,4 @@
-"""Instance files: `labagent instance create -f file.yaml` must behave exactly like the same --param flags."""
+"""Instance files: `labagent create file.yaml` must behave exactly like the same --param flags."""
 import json
 
 import pytest

@@ -14,7 +14,7 @@ const run = (o: Parameters<typeof runCleanup>[0] = {}) => runCleanup({ runner, n
 async function inst(id: string, o: { status?: string; expires?: string | null; cohort?: string | null; updated?: string; cost?: number } = {}) {
   await execute(`INSERT INTO instances (id, owner_id, cohort_id, lab_slug, labagent_name, platform, status, hours, started_at, expires_at, cost_estimate_cents, created_at, updated_at)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    [id, 'l1', o.cohort ?? null, 'rag-ide', `lab-${id}`, 'local', o.status ?? 'running', 4, iso(-60), o.expires === undefined ? iso(60) : o.expires, o.cost ?? 0, iso(-60), o.updated ?? iso(-60)]);
+    [id, 'l1', o.cohort ?? null, 'web-ide', `lab-${id}`, 'local', o.status ?? 'running', 4, iso(-60), o.expires === undefined ? iso(60) : o.expires, o.cost ?? 0, iso(-60), o.updated ?? iso(-60)]);
 }
 const destroyJobs = () => query<Job>("SELECT * FROM jobs WHERE type='destroy' ORDER BY created_at");
 
@@ -24,7 +24,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0);
   await freshDb(); await seedBasics(); submitted.length = 0;
   await execute('DELETE FROM cohorts');
-  await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,budget_cap_cents,created_at) VALUES ('c1','Oct','i1','rag-ide','local',?,?,500,?)", [iso(-1000), iso(1000), iso(-1000)]);
+  await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,budget_cap_cents,created_at) VALUES ('c1','Oct','i1','web-ide','local',?,?,500,?)", [iso(-1000), iso(1000), iso(-1000)]);
 });
 
 describe('cleanup cron', () => {

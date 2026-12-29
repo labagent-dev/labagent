@@ -14,14 +14,14 @@ beforeEach(async () => { await freshDb(); await seedBasics(); process.env.CREDEN
 
 async function launchJob(extra: Record<string, unknown> = {}) {
   await addInstance('inst1', 'l1', 'c1');
-  const lab = (await queryFirst<{ params: string; platforms: string }>("SELECT * FROM labs WHERE slug='rag-ide'"))!;
-  const input = buildLaunchInput({ lab: { slug: 'rag-ide', platforms: JSON.parse(lab.platforms), params: JSON.parse(lab.params) } as Lab,
+  const lab = (await queryFirst<{ params: string; platforms: string }>("SELECT * FROM labs WHERE slug='web-ide'"))!;
+  const input = buildLaunchInput({ lab: { slug: 'web-ide', platforms: JSON.parse(lab.platforms), params: JSON.parse(lab.params) } as Lab,
     platform: 'local', name: 'lab-inst1', hours: 4, labels: { ul1: 'l1' }, ...extra });
   return (await createJob({ type: 'launch', input, runner: 'local', createdBy: 'l1', instanceId: 'inst1', cohortId: 'c1' })).job;
 }
 
 describe('building job input', () => {
-  const lab = { slug: 'rag-ide', platforms: ['local', 'ec2'], params: [{ name: 'platform' }, { name: 'hours' }, { name: 'learners' }, { name: 'show_passwords' }] } as unknown as Lab;
+  const lab = { slug: 'web-ide', platforms: ['local', 'ec2'], params: [{ name: 'platform' }, { name: 'hours' }, { name: 'learners' }, { name: 'show_passwords' }] } as unknown as Lab;
   it('passes only declared parameters and always silences password printing', () => {
     const i = buildLaunchInput({ lab, platform: 'ec2', name: 'lab-1', hours: 6, labels: { ua: 'a', ub: 'b' } });
     expect(i.params).toEqual({ platform: 'ec2', hours: 6, learners: 'ua,ub', show_passwords: 'no' });
@@ -37,7 +37,7 @@ describe('building job input', () => {
     expect(() => buildLaunchInput({ ...b, extra: { image: '/etc' } })).toThrow();
   });
   it('destroy carries the platform and nothing else', () => {
-    expect(buildDestroyInput(lab, 'lab-1', 'ec2')).toMatchObject({ command: 'destroy', pack: 'rag-ide', params: { platform: 'ec2' } });
+    expect(buildDestroyInput(lab, 'lab-1', 'ec2')).toMatchObject({ command: 'destroy', pack: 'web-ide', params: { platform: 'ec2' } });
   });
   it('makes valid names and labels', () => {
     expect(instanceName('AbC-123_xyz0987654321')).toMatch(/^lab-[a-z0-9]{1,10}$/);
@@ -65,7 +65,7 @@ describe('job document', () => {
   it('adds run_id and the public key, and drops console-only meta', async () => {
     const job = await launchJob();
     const doc = jobDocument(job);
-    expect(doc).toMatchObject({ run_id: job.id, command: 'launch', pack: 'rag-ide', secrets_pubkey_pem: PUB });
+    expect(doc).toMatchObject({ run_id: job.id, command: 'launch', pack: 'web-ide', secrets_pubkey_pem: PUB });
     expect(JSON.stringify(doc)).not.toContain('labels');
   });
   it('is served once', async () => {
@@ -136,7 +136,7 @@ describe('applyResult', () => {
   it('destroy ok: destroyed, URL and credentials removed', async () => {
     const l = await launchJob();
     await applyResult(l.id, ok({ learners: { ul1: { url: 'u' } } }, [{ user: 'ul1', kind: 'ide_password', ciphertext: 'Q0M=' }]));
-    const d = (await createJob({ type: 'destroy', input: { command: 'destroy', pack: 'rag-ide', name: 'lab-inst1', params: {} }, runner: 'local', createdBy: 'l1', instanceId: 'inst1' })).job;
+    const d = (await createJob({ type: 'destroy', input: { command: 'destroy', pack: 'web-ide', name: 'lab-inst1', params: {} }, runner: 'local', createdBy: 'l1', instanceId: 'inst1' })).job;
     await applyResult(d.id, { command: 'destroy', status: 'ok' });
     expect((await queryFirst<Instance>("SELECT * FROM instances WHERE id='inst1'"))).toMatchObject({ status: 'destroyed', url: null, expires_at: null });
     expect((await query('SELECT id FROM credentials')).length).toBe(0);

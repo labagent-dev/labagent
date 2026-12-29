@@ -23,9 +23,9 @@ function deps() {
 }
 
 const params = (names: string[]) => names.map(name => ({ name, default: null, help: '', required: false }));
-const ide = { id: 'rag-ide', title: 'IDE', summary: 's', platforms: ['local', 'ec2', 'modal'], cost_tier: 'metered', params: params(['platform', 'hours', 'learners', 'show_passwords', 'image', 'profile']) };
+const ide = { id: 'web-ide', title: 'IDE', summary: 's', platforms: ['local', 'ec2', 'modal'], cost_tier: 'metered', params: params(['platform', 'hours', 'learners', 'show_passwords', 'image', 'profile']) };
 const WHEN = { startsAt: '2026-10-20T00:00:00Z', endsAt: '2026-10-30T00:00:00Z', budgetDollars: 100, maxHours: 4 };
-const mk = (learners = 'l@example.com', who = ins()) => createCohort(who, { name: 'Fall', labs: [{ lab: 'rag-ide', platform: 'local' }], ...WHEN, learners });
+const mk = (learners = 'l@example.com', who = ins()) => createCohort(who, { name: 'Fall', labs: [{ lab: 'web-ide', platform: 'local' }], ...WHEN, learners });
 const emails = async (id: string) => (await cohortRoster(adm(), id)).map(r => r.email);
 
 beforeEach(async () => {
@@ -83,7 +83,7 @@ describe('adding learners to a cohort that exists', () => {
     await execute("INSERT INTO users (id,email,name,launchpad_role,role,first_seen_at,last_seen_at) VALUES ('n1','new.person@example.com','n','learner','learner',?,?)", [NOW, NOW]);
     const { ensureUser } = await import('@/lib/users');
     await ensureUser({ id: 'n1', email: 'new.person@example.com', role: 'learner', first_name: 'N', last_name: '' } as Parameters<typeof ensureUser>[0]);
-    const inst = await launchSelf(lrn('n1'), { lab: 'rag-ide', cohortId: c.id }, deps());
+    const inst = await launchSelf(lrn('n1'), { lab: 'web-ide', cohortId: c.id }, deps());
     expect(inst.cohort_id).toBe(c.id);
   });
 });
@@ -95,7 +95,7 @@ describe('removing a learner from a cohort', () => {
     const c = await mk('l@example.com\nl2@example.com');
     expect(await removeLearner(ins(), c.id, await idOf(c.id, 'l@example.com'))).toEqual({ removed: 'l@example.com' });
     expect(await emails(c.id)).toEqual(['l2@example.com']);
-    expect(await code(launchSelf(lrn(), { lab: 'rag-ide', cohortId: c.id }, deps()))).not.toBe(0);
+    expect(await code(launchSelf(lrn(), { lab: 'web-ide', cohortId: c.id }, deps()))).not.toBe(0);
     expect(await query("SELECT id FROM events WHERE action = 'cohort.learners.remove'")).toHaveLength(1);
   });
   it('keeps a learner whose own lab is running while it is destroyed, then removes them, keeping the lab in the history and the spend', async () => {

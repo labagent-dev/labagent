@@ -79,7 +79,7 @@ def test_there_are_two_kinds_and_their_stores_are_the_folders_of_earlier_release
     found = registry.all_kinds()
     assert sorted(found) == ["container", "vm"]
     assert (found["vm"].store, found["container"].store) == ("gpu-notebooks", "gpu-notebooks-container")
-    assert registry.by_store("gpu-notebooks").id == "vm" and registry.by_store("rag-ide") is None
+    assert registry.by_store("gpu-notebooks").id == "vm" and registry.by_store("web-ide") is None
     with pytest.raises(KeyError, match="Kinds: container, vm"):
         registry.get("gpu-notebooks")
 

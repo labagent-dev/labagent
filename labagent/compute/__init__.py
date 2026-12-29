@@ -8,7 +8,7 @@ Three layers, each usable without the one above it:
     labagent.kinds.*             the instance kinds (vm, container) import the library, never a specific cloud.
 
 To add a cloud, subclass `Provider` in `providers.py`, give it an `id`, `title`, `capabilities` and `env_var`, and register it in `PROVIDERS`.
-`labagent cloud list` then lists it, and every command takes it as `--cloud <id>`.
+`labagent offers` then lists it, and every command takes it as `--cloud <id>`.
 """
 from .errors import ComputeError
 from .providers import Host, HostSpec, Offer, OfferQuery, Provider, SshKey, catalog, make
