@@ -38,7 +38,7 @@ labagent host bench demo --profile my-test.yaml
 | `security` | Known security problems: versions, open ports, logins, leftovers. Read only | none |
 | `system` | Speed of the CPU, RAM, disk, network and each GPU, and the software versions | `image`, `seconds` for each test, `disk_gb` of the test file, `network` (true or false), `cache` |
 | `diag` | NVIDIA DCGM diagnostics, from NVIDIA's own container: nothing is installed on the machine | `level` 1 to 4, `image`, `timeout_min` |
-| `vllm` | Serves a model and measures it with `vllm bench serve` | `image`, `model`, `revision`, `gpus`, `args`, `workloads`, `concurrency`, `repeats`, `requests_per_user`, `min_requests`, `warmups`, `seed`, `start_timeout_min`, `cache`, `needs`, `on_failure` (stop or continue) |
+| `vllm` | Serves a model with vLLM and measures it with `vllm bench serve`, NVIDIA AIPerf or both | `image`, `model`, `revision`, `client` (vllm, aiperf or both), `aiperf_image`, `gpus`, `args`, `workloads`, `concurrency`, `repeats`, `requests_per_user`, `min_requests`, `warmups`, `seed`, `start_timeout_min`, `cache`, `needs`, `on_failure` (stop or continue) |
 | `burn` | Checked matrix math on every GPU with PyTorch, and traffic between the GPUs | `image`, `minutes`, `memory` (share of GPU memory to fill, default 0.85) |
 | `shell` | Your own bash script on the machine. Exit code 0 is a pass | `name`, `run`, `timeout_min` |
 
@@ -86,6 +86,22 @@ Results are `fix`, `look` (only you or the provider can tell whether it is right
 
 `llm` measures gpt-oss-20b, Qwen3.5-9B, Qwen3.6-35B-A3B and gpt-oss-120b, each with a chat (1,024 tokens in) and a long document (8,192 in), for 1, 8 and 32 users. A model that does not fit is skipped with the reason: one 48 GB GPU gets the first three. A model that fails does not stop the others, but the run then counts as failed. The disk check counts free space only, so on a nearly full disk it also skips a model that is already there; `--force` tries it anyway. All four need about 190 GB of disk with the image.
 
+## Two load generators
+
+vLLM is the server. What sends the requests and takes the time is a separate choice:
+
+```bash
+labagent host bench demo --profile llm --param vllm.client=aiperf    # NVIDIA AIPerf
+labagent host bench demo --profile llm --param vllm.client=both      # one after the other, on the same server
+```
+
+| `client` | What it is |
+|---|---|
+| `vllm` (default) | `vllm bench serve`, from the vLLM image |
+| `aiperf` | [AIPerf](https://github.com/ai-dynamo/aiperf) 0.15.0, from NVIDIA's own container (0.5 GB). It spreads the load over several processes, so the tool itself is less likely to be the limit with many users |
+
+Both send the same number of requests with the same token counts, take token counts from the server and stop at the same length. The prompts differ, so small differences are normal. A big one at many users means that a load generator is the limit, not the GPU. The headline numbers of a report always come from the first one. `both` doubles the measuring time, and each AIPerf run needs some 20 seconds to start.
+
 ## Burn-in
 
 Two parts, and both must pass:
@@ -104,6 +120,21 @@ The test runs detached, so a dropped connection does not end it; labagent keeps 
 
 The report also shows heat over time: temperature, power, clock and speed in eight equal parts. With several GPUs, each sends data to the next one while it computes, so chips and links get hot together. The tests stay inside one machine: nothing here tests the network between machines.
 
+## Metrics: Prometheus and Grafana
+
+```bash
+labagent host bench NAME --profile burn --metrics
+```
+
+This starts three containers next to the test: NVIDIA's DCGM exporter, Prometheus and Grafana. They read temperature, memory temperature, power, clock, load and used memory of every GPU each 5 seconds. It works with every profile. The first time downloads about 1 GB.
+
+- **Live:** labagent prints an `ssh -L` command. Run it in another terminal and open http://localhost:3000. No login is needed, because all three listen on the machine's own 127.0.0.1 only and nothing is open to the network.
+- **Saved:** `metrics.csv` has every reading with the time and the step it belongs to. `metrics.svg` is a chart of temperature, power and clock, ready for a page or a slide.
+- **Afterwards** the containers and their data are removed from the machine. Take screenshots and recordings of Grafana while the test runs.
+- Trouble with the metrics gives a warning and never stops the test. The test id stays the same, and `report.md` says that the metrics ran.
+
+vLLM's own metrics (queue, tokens per second) are not recorded. The exporter reads device values only, not the `DCGM_FI_PROF_*` profiling values, which need extra rights.
+
 ## Results
 
 The folder (`--output`, default `./labagent-bench/PROFILE-TIME`) holds `report.md` (a page for a website), `result.json` (schema `labagent.host-bench/1`) and `raw/`, what each tool printed. The terminal shows a short table; the image digest, the model revision and every machine check are in `report.md`. The exit code is 0 when everything passed, 1 when something failed (what was measured is still written) and 2 when the run could not start.
@@ -116,4 +147,6 @@ The folder (`--output`, default `./labagent-bench/PROFILE-TIME`) holds `report.m
 
 `report.md` and `result.json` hold no address, serial number or GPU UUID. `report.md` starts with YAML front matter (`title`, `description`, `slug`, `date`, `gpu`, `provider`, `test_id` and more). `draft: true` with a `draft_reason` means it is not ready to publish: the run failed, had fewer than 3 repeats, or names no `--provider`. **Read `raw/` and the output of your own `shell` steps before you publish them**: DCGM and your scripts may print such things.
 
-**Verified on 2026-12-28:** the tiny model of the `smoke` profile, start to end, on one rented RTX A6000 (driver 595, Ubuntu 22.04). **Not verified yet:** the `system` step, `qwen3-8b`, `llm`, the `burn` and `diag` steps on a GPU, and any machine with more than one GPU. Those are tested with a stub Docker and a made-up machine. The burn program ran with real PyTorch on a CPU, where it caught a wrong product, a flipped memory bit, data that arrived wrong and a GPU error put in on purpose. vLLM's flags and result fields were read from its v0.36.0 source, DCGM's from its guide.
+**Verified on 2026-12-28**, on rented machines with one GPU: the tiny model of the `smoke` profile and the whole `burn` profile (DCGM level 4, then 15 minutes of matrix math) on an RTX A6000; `burn` with `--metrics`, DCGM level 2 and 5 minutes on an A100 80GB. On that A100 the matrix math drew only 63% of the 500 W power limit, so there it is not a full load, and labagent warns about it.
+
+**Not verified yet:** the `system` step, `qwen3-8b` and `llm` on a GPU, `--metrics` next to DCGM level 4, AIPerf started by labagent (the same image and options ran by hand on both GPUs), and any machine with more than one GPU. Those are tested with a stub Docker and a made-up machine. The burn program also ran on a CPU, where it caught a wrong product, a flipped memory bit, data that arrived wrong and a GPU error put in on purpose.

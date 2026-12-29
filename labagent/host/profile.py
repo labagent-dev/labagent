@@ -12,7 +12,9 @@ import yaml
 
 DIR = Path(__file__).with_name("profiles")
 DCGM = "nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubuntu24.04"      # NVIDIA's image, with the test programs for CUDA 12 and 13
-VLLM = {"gpus": "all", "args": {}, "revision": "", "repeats": 3, "requests_per_user": 8, "min_requests": 10, "warmups": 4, "seed": 0,
+AIPERF = "nvcr.io/nvidia/ai-dynamo/aiperf:0.15.0"               # NVIDIA's load generator, 0.5 GB
+CLIENTS = {"vllm": ("vllm",), "aiperf": ("aiperf",), "both": ("vllm", "aiperf")}     # who sends the requests and takes the time
+VLLM = {"client": "vllm", "aiperf_image": AIPERF, "gpus": "all", "args": {}, "revision": "", "repeats": 3, "requests_per_user": 8, "min_requests": 10, "warmups": 4, "seed": 0,
         "start_timeout_min": 60, "cache": "labagent-hf", "needs": {}, "on_failure": "stop", "workloads": [{"name": "chat", "input_tokens": 1024, "output_tokens": 256}], "concurrency": [1, 8, 32]}
 DEFAULTS: Dict[str, Dict[str, Any]] = {"diag": {"level": 2, "image": DCGM, "timeout_min": 240}, "vllm": VLLM, "shell": {"timeout_min": 30},
                                        "security": {}, "system": {"seconds": 10, "disk_gb": 4, "network": True, "cache": "labagent-hf"}, "burn": {"minutes": 15, "memory": 0.85}}
@@ -165,7 +167,9 @@ def _burn(s) -> None:
 
 
 def _vllm(s) -> None:
-    for k in ("image", "model", "cache"):
+    if s["client"] not in CLIENTS:
+        raise ProfileError("vllm.client is vllm, aiperf or both")
+    for k in ("image", "aiperf_image", "model", "cache"):
         if not isinstance(s[k], str) or not (_REF.fullmatch(s[k]) or (k == "cache" and re.fullmatch(r"/[A-Za-z0-9._/-]+", s[k]))):
             raise ProfileError(f"vllm.{k} is not usable: {s[k]!r}")
     s["revision"], s["needs"] = str(s["revision"] or ""), _needs(s["needs"])
@@ -207,5 +211,5 @@ def _vllm(s) -> None:
 
 def fingerprint(doc: Dict[str, Any]) -> str:
     """Two results with the same fingerprint ran the same test, whatever the profile was called. Where files are cached and what is skipped does not matter."""
-    steps = [{k: v for k, v in s.items() if k not in ("cache", "start_timeout_min", "timeout_min", "needs", "on_failure")} for s in doc["steps"]]
+    steps = [{k: v for k, v in s.items() if k not in ("cache", "start_timeout_min", "timeout_min", "needs", "on_failure") and not (k == "aiperf_image" and s["client"] == "vllm")} for s in doc["steps"]]
     return hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:12]

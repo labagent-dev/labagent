@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 
 import pytest
 import yaml
@@ -11,13 +12,24 @@ import yaml
 from labagent import cli, instances
 from labagent.console import Console, strip_ansi
 from labagent.engine import save_state
-from labagent.host import bench, profile, report
+from labagent.host import bench, metrics, profile, report
 from labagent.host import cli as host_cli
 from tests.test_host_check import Machine, shared_stub  # noqa: F401  (shared_stub is a fixture)
 
 pytestmark = pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
 RESULT = {"completed": 10, "failed": 0, "output_throughput": 40.0, "total_token_throughput": 200.0, "request_throughput": 0.2, "p50_ttft_ms": 90.0,
           "p95_ttft_ms": 120.0, "p99_ttft_ms": 130.0, "p50_tpot_ms": 25.0, "p95_tpot_ms": 26.0, "p50_e2el_ms": 6400.0, "p95_e2el_ms": 6500.0}
+
+
+def _spread(p50):
+    return {"unit": "ms", "avg": p50, "p50": p50, "p95": p50 * 2, "p99": p50 * 3, "count": 10}
+
+
+# The layout of a real run of AIPerf 0.15.0, shortened.
+AIPERF = {"schema_version": "1.7", "aiperf_version": "0.15.0", "was_cancelled": False, "is_complete": True, "request_count": {"unit": "requests", "avg": 1000.0},
+          "completed_request_count": {"unit": "requests", "avg": 1000.0}, "output_token_throughput": {"unit": "tokens/sec", "avg": 44.0},
+          "total_token_throughput": {"unit": "tokens/sec", "avg": 210.0}, "request_throughput": {"unit": "requests/sec", "avg": 0.3},
+          "time_to_first_token": _spread(80.0), "inter_token_latency": _spread(22.0), "request_latency": _spread(6000.0)}
 
 
 def dcgm(**tests):
@@ -44,14 +56,16 @@ class Box(Machine):
 
     def __init__(self, tmp, shared):
         super().__init__(tmp, shared)
-        for t in ("mktemp", "rm", "dirname", "sleep"):
+        for t in ("mktemp", "rm", "dirname", "sleep", "tar", "date", "mkdir"):
             os.symlink(shutil.which(t), self.bin / t)
         self.gpus, self.switches, self.fm, self.device, self.name = 1, 0, "inactive", "2230", "NVIDIA RTX A6000"
         self.row = "{i}, {name}, {driver}, 49140, 1, Disabled, [N/A], [N/A], 16, 16"
         self.log, self.state_text, self.result, self.exec_rc, self.lost_on, self.scripts = tmp / "docker.log", "true", dict(RESULT), 0, None, []
         self.diag, self.diag_rc, self.diag_state = dcgm(memory="Pass", targeted_power="Pass", pulse_test="Skip"), 0, "true"
+        self.aiperf = json.loads(json.dumps(AIPERF))
         self.system, self.broken = system_log(), "nothing-is-broken"
         self.logs = "CUDA out of memory\n"
+        self.grafana_rc, self.range_rc, self.range = 0, 0, lambda t: {"data": {"result": [{"metric": {"gpu": "0"}, "values": [[t, "40"], [t + 5, "71"]]}]}}
 
     def build(self):
         super().build()
@@ -61,9 +75,16 @@ class Box(Machine):
         (self.bodies / "diag.json").write_text(self.diag)
         (self.bodies / "system").write_text(self.system)
         (self.bodies / "logs").write_text(self.logs)
+        (self.bodies / "range.json").write_text(json.dumps(self.range(int(time.time()))))
+        (self.bodies / "aiperf.json").write_text(json.dumps(self.aiperf))
         (self.bodies / "result.json").write_text(json.dumps(self.result))
         self.stub("docker", f"""echo "$*" >>'{self.log}'
 case "$*" in
+  *query_range*GPU_TEMP*|*query_range*POWER_USAGE*) cat "$BODIES/range.json"; exit {self.range_rc};;
+  *query_range*) echo '{{"status":"success","data":{{"result":[]}}}}';;
+  *"query?query"*) echo '{{"value":[1,"2"]}}';;
+  create*labagent-grafana*) exit {self.grafana_rc};;
+  "ps -aq --filter label=labagent=metrics"*) echo oldm;;
   *DockerRootDir*) echo /;;
   "run -d"*SYSTEM_SECONDS*) : >"$BODIES/is_system";;
   "run -d"*cloud-native/dcgm*) : >"$BODIES/is_diag";;
@@ -78,6 +99,8 @@ case "$*" in
   *--env-file*) cat >'{self.log}.env';;
   inspect*) if [ -e "$BODIES/is_system" ]; then echo false; elif [ -e "$BODIES/is_diag" ]; then echo {self.diag_state}; else echo {self.state_text}; fi;;
   logs*) if [ -e "$BODIES/is_system" ]; then cat "$BODIES/system"; else cat "$BODIES/logs"; fi;;
+  *"run --name labagent-aiperf"*) [ {self.exec_rc} = 0 ] || echo 'client broke' >&2; exit {self.exec_rc};;
+  "cp labagent-aiperf:"*) tar -cf - -C "$BODIES" aiperf.json;;
   *"cat /tmp/labagent.json"*) cat "$BODIES/result.json";;
   *"bench serve"*) [ {self.exec_rc} = 0 ] || echo 'client broke' >&2; exit {self.exec_rc};;
   *importlib*) echo 0.36.0;;
@@ -534,3 +557,90 @@ def test_both_programs_find_injected_problems_on_a_cpu():
     assert broken != code
     bad = subprocess.run([torch_python, "-c", broken], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
     assert "data sent from GPU 1 to GPU 0 arrived wrong" in bench.read_burn(bad, 1)["summary"]
+
+
+# ---- NVIDIA AIPerf as the load generator ----
+
+def test_both_load_generators_measure_the_same_server(m, tmp_path, capsys):
+    rc, doc, out = go(m, tmp_path, *FAST, "--param", "vllm.client=both")
+    assert rc == 0, doc["error"]
+    a, b = doc["steps"][1]["results"]
+    assert (a["client"], a["output_tok_s"], b["client"], b["output_tok_s"]) == ("vllm", 40.0, "aiperf", 44.0)
+    assert (b["ttft_ms_p50"], b["ttft_ms_p99"], b["tpot_ms_p95"], b["e2e_ms_p50"], b["power_w"], b["failed_requests"]) == (80.0, 240.0, 44.0, 6000.0, 280.0, 0)
+    md, shown = (out / "report.md").read_text(), capsys.readouterr().out
+    assert "measured with NVIDIA AIPerf" in md and "aiperf:0.15.0" in md and "chat, AIPerf" in shown
+    assert "40 output tokens per second" in md.split("---\n")[1]                       # the headline is from the first tool, not the better one
+    log = m.log.read_text()
+    assert log.count("run -d --name labagent-bench") == 2 and "--network container:labagent-bench" in log and " -p " not in log    # DCGM and one server
+    line = next(l for l in log.splitlines() if "run --name labagent-aiperf" in l)
+    assert "/snapshots/b968826d9c46dd6066d109eabc6255188de91218" in line and "--concurrency 1 --request-count 10" in line and "ignore_eos:true temperature:0" in line
+    assert len(list((out / "raw").glob("*aiperf*run*.json"))) == 2
+
+
+def test_aiperf_alone_and_its_failures(m, tmp_path):
+    rc, doc, out = go(m, tmp_path, *FAST, "--param", "vllm.client=aiperf")
+    assert rc == 0 and [r["client"] for r in doc["steps"][1]["results"]] == ["aiperf"] and "bench serve" not in m.log.read_text()
+    assert "Load: `vllm bench serve`" not in (out / "report.md").read_text()
+    m.aiperf["was_cancelled"] = True
+    shutil.rmtree(out)
+    rc, doc, _ = go(m, tmp_path, *FAST, "--param", "vllm.client=aiperf")
+    assert rc == 1 and "AIPerf did not finish" in doc["error"]
+    m.aiperf.update(was_cancelled=False, completed_request_count={"avg": 10.0}, request_count={"avg": 7.0}, error_request_count={"avg": 3.0})
+    shutil.rmtree(out)
+    rc, doc, _ = go(m, tmp_path, *FAST, "--param", "vllm.client=aiperf")
+    assert rc == 1 and doc["steps"][1]["results"][0]["failed_requests"] == 6
+
+
+def test_the_client_is_part_of_the_test_id_and_the_unused_image_is_not():
+    base = profile.fingerprint(profile.load("qwen3-8b"))
+    assert base == profile.fingerprint(profile.load("qwen3-8b", params=["vllm.aiperf_image=x:1"])) != profile.fingerprint(profile.load("qwen3-8b", params=["vllm.client=both"]))
+    with pytest.raises(profile.ProfileError, match="vllm, aiperf or both"):
+        profile.load("qwen3-8b", params=["vllm.client=genai-perf"])
+
+
+def test_a_very_slow_machine_is_still_a_measured_one():
+    assert bench.read_burn(burn_log(speeds=(0.04, 0.04)), 1)["status"] == "ok"
+
+
+def test_metrics_are_recorded_next_to_the_burn_and_saved(m, tmp_path, capsys):
+    m.state_text, m.logs = "false", burn_log()
+    rc, doc, out = go(m, tmp_path, "--profile", "burn", "--metrics")
+    err, log = capsys.readouterr().err, m.log.read_text()
+    assert rc == 0 and doc["metrics"]["status"] == "ok" and "127.0.0.1:3000:127.0.0.1:13000" in err
+    rows = (out / "metrics.csv").read_text().splitlines()
+    assert rows[0].startswith("seconds,time_utc,step,gpu,temperature_c") and len(rows) == 3 and ",71," in rows[2]
+    assert (out / "metrics.svg").read_text().startswith("<svg") and "Prometheus" in (out / "report.md").read_text()
+    assert log.count("rm -f -v oldm") == 2 and log.index("create --name labagent-grafana") < log.index("cloud-native/dcgm") < log.index("query_range")
+    assert " -p " not in log and "0.0.0.0" not in log                       # nothing is open to the network
+
+
+@pytest.mark.parametrize("what", ["grafana_rc", "range_rc"])
+def test_trouble_with_the_metrics_never_costs_the_bench(m, tmp_path, what):
+    m.state_text, m.logs = "false", burn_log()
+    setattr(m, what, 1)
+    if what == "range_rc":
+        m.range = lambda t: "broken"
+    rc, doc, out = go(m, tmp_path, "--profile", "burn", "--metrics")
+    assert rc == 0 and doc["status"] == "ok" and doc["metrics"]["status"] == "unknown" and not (out / "metrics.csv").exists()
+    assert m.log.read_text().count("rm -f -v oldm") == 2
+
+
+def test_the_metrics_chart_shows_every_step_and_the_spread_of_several_gpus():
+    rows = {(1000 + 5 * k, g): {"temperature_c": 40.0 + k + g, "power_w": 300.0} for k in range(60) for g in range(2)}
+    steps = [("diag", 1000, 1150), ("burn", 1150, 1300)]
+    svg = metrics.chart(rows, 1000, steps, "2 x <GPU>")
+    assert "2 x &lt;GPU&gt;" in svg and ">diag<" in svg and ">burn<" in svg and svg.count("<polyline") == 2 and svg.count("<polygon") == 2
+    assert metrics.table(rows, 1000, steps).splitlines()[-1].split(",")[2:4] == ["burn", "1"]
+    assert metrics.chart({}, 1000, [], "x") is None
+
+
+def test_what_dcgm_measured_is_in_the_result_and_the_report(m, tmp_path, capsys):
+    """The sentences are from a real level 4 run on an RTX A6000."""
+    said = {"targeted_power": ["GPU 0 max power: 299.9 W average power usage: 290.4 W"],
+            "pcie": ["GPU to Host bandwidth:\t\t12.92 GB/s", "Host to GPU bandwidth:\t\t11.77 GB/s", "bidirectional bandwidth:\t18.01 GB/s", "GPU to Host latency:\t\t2.372 us"]}
+    rows = [{"name": n, "results": [{"entity_group": "GPU", "entity_id": 0, "status": "Pass", "info": i}], "test_summary": {"status": "Pass"}} for n, i in said.items()]
+    m.diag, m.state_text, m.logs = json.dumps({"DCGM Diagnostic": {"test_categories": [{"category": "x", "tests": rows}]}}), "false", burn_log()
+    rc, doc, out = go(m, tmp_path, "--profile", "burn")
+    assert rc == 0 and doc["steps"][0]["measured"] == [{"gpu": 0, "power_w_average": 290.4, "power_w_max": 299.9, "to_gpu_gb_s": 11.77, "from_gpu_gb_s": 12.92, "both_ways_gb_s": 18.01}]
+    page = (out / "report.md").read_text()
+    assert "11.77" in page and "Hottest GPU 83 C at 298 W" in page and "From GPU" in strip_ansi(capsys.readouterr().out)

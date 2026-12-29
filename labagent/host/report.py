@@ -34,8 +34,20 @@ def _slug(*parts: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "-", " ".join(str(p) for p in parts if p).lower()).strip("-")
 
 
+def _client(r: Dict[str, Any]) -> str:
+    return r.get("client") or "vllm"
+
+
+_TOOL = {"vllm": "vllm bench serve", "aiperf": "NVIDIA AIPerf"}
+
+
+def _first_client(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Headline numbers come from one load generator: the best of two would favour the machine."""
+    return [r for r in rows if _client(r) == _client(rows[0])]
+
+
 def _best(step: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    rows = [r for r in step.get("results") or [] if r["output_tok_s"] and r["status"] != "fail"]
+    rows = [r for r in _first_client(step.get("results") or []) if r["output_tok_s"] and r["status"] != "fail"]
     return max(rows, key=lambda r: r["output_tok_s"]) if rows else None
 
 
@@ -90,6 +102,10 @@ def page(doc: Dict[str, Any]) -> Dict[str, Any]:
     else:
         head = f"{machine}: " + (f"{burns[0]['minutes']}-minute burn-in test" if burns else "machine test")
         about = f"{machine}{by}: " + (burns[0].get("summary") or "burn-in test" if burns else "machine test")
+        heat = [g for g in (burns[0].get("gpus") or [] if burns else []) if g.get("temperature_c_max") and g.get("power_w")]
+        if heat and burns[0]["status"] == "ok":
+            hot = max(heat, key=lambda g: g["temperature_c_max"])
+            about += f". Hottest GPU {hot['temperature_c_max']:.0f} C at {hot['power_w']:.0f} W" + (f", {max(g['drop_pct'] or 0 for g in heat)}% speed lost" if all(g.get("drop_pct") is not None for g in heat) else "")
     why = not_publishable(doc)
     return {"title": head, "description": about + ".", "slug": _slug(model, "on" if model else "", machine, "" if model else "llm-benchmarks" if many else "burn-in" if burns else "test", doc.get("provider")),
             "date": doc["started_at"][:10], "draft": bool(why), **({"draft_reason": ", ".join(why)} if why else {}), "provider": doc.get("provider"),
@@ -101,13 +117,16 @@ def _inference(s: Dict[str, Any]) -> List[str]:
     out = [f"## {s['model'].split('/')[-1]} inference speed", ""]
     rows, best = s.get("results") or [], _best(s)
     if best and len(rows) > 1:
-        first = next((r for r in rows if r["workload"] == best["workload"]), rows[0])
+        first = next((r for r in _first_client(rows) if r["workload"] == best["workload"]), rows[0])
         if first is not best and first["output_tok_s"]:
             out += [f"With {_users(first['concurrency'])} the machine writes {_cell(first['output_tok_s'])} tokens per second and the first token arrives after "
                     f"{_seconds(first['ttft_ms_p50'])}. With {_users(best['concurrency'])} it writes {_cell(best['output_tok_s'])} tokens per second in total, "
                     f"{best['output_tok_s'] / first['output_tok_s']:.1f} times as much, and the first token takes {_seconds(best['ttft_ms_p50'])}.", ""]
-    for w in dict.fromkeys(r["workload"] for r in rows):
-        mine = [r for r in rows if r["workload"] == w]
+    two = len({_client(r) for r in rows}) > 1
+    for w, c in dict.fromkeys((r["workload"], _client(r)) for r in rows):
+        mine = [r for r in rows if (r["workload"], _client(r)) == (w, c)]
+        if two:
+            out += [f"### {w.capitalize()}, measured with {_TOOL[c]}", ""]
         n = mine[0]["repeats"]
         out += [f"Each request has {mine[0]['input_tokens']:,} tokens in and {mine[0]['output_tokens']:,} out ({w}). " +
                 (f"Every number is the median of {n} runs." if n > 1 else "One run."), "",
@@ -168,6 +187,8 @@ def _facts(s: Dict[str, Any]) -> List[Tuple[str, str]]:
     return out
 
 
+_DIAG = [("Power", "average W", "power_w_average"), ("Power", "highest W", "power_w_max"), ("CPU to GPU", "GB/s", "to_gpu_gb_s"), ("GPU to CPU", "GB/s", "from_gpu_gb_s"),
+         ("Both ways", "GB/s", "both_ways_gb_s")]
 _SPEEDS = [("Matrix math", "bf16 TFLOPS", "tflops_bf16"), ("Matrix math", "32-bit TFLOPS", "tflops_32bit"), ("GPU memory", "GB/s", "memory_gb_s"),
            ("CPU to GPU", "GB/s", "to_gpu_gb_s"), ("GPU to CPU", "GB/s", "from_gpu_gb_s"), ("PCIe limit", "GB/s", "pcie_max_gb_s")]
 
@@ -180,6 +201,14 @@ def _system(s: Dict[str, Any]) -> List[str]:
         out += [_line(["GPU"] + [f"{a} ({b})" for a, b, _ in _SPEEDS]), "|" + "---:|" * (len(_SPEEDS) + 1)]
         out += [_line([g["gpu"]] + [_cell(g.get(k)) for _, _, k in _SPEEDS]) for g in s["gpus"]] + [""]
     return out
+
+
+def _load(s: Dict[str, Any]) -> List[str]:
+    used = {_client(r) for r in s["results"]}
+    out = ["- Load: `vllm bench serve` with random prompts, run on the machine itself, so no network time is included"] if "vllm" in used else []
+    if "aiperf" in used:
+        out += [f"- Load: NVIDIA AIPerf with made-up prompts of the same length, run on the machine itself. Image: `{s.get('aiperf_image')}` (`{s.get('aiperf_digest') or 'digest unknown'}`)"]
+    return out + (["- Two load generators send different prompts and take the time in different ways. Compare machines with the same one"] if len(used) > 1 else [])
 
 
 def _burn(s: Dict[str, Any]) -> List[str]:
@@ -217,6 +246,9 @@ def markdown(doc: Dict[str, Any]) -> str:
             out += [f"## NVIDIA DCGM diagnostics, level {s.get('level')}", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
             if s.get("tests"):
                 out += [_line(["DCGM test", "Result"]), "|---|---|"] + [_line([k, "not run on this GPU" if v == "skip" else v]) for k, v in s["tests"].items()] + [""]
+            if s.get("measured"):
+                out += ["What DCGM measured:", "", _line(["GPU"] + [f"{a} ({b})" for a, b, _ in _DIAG]), "|" + "---:|" * (len(_DIAG) + 1)]
+                out += [_line([g["gpu"]] + [_cell(g.get(k)) for _, _, k in _DIAG]) for g in s["measured"]] + [""]
         elif s["use"] == "shell":
             out += [f"## {s.get('name')}", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
     if f:
@@ -236,12 +268,14 @@ def markdown(doc: Dict[str, Any]) -> str:
             flags = " ".join(f"--{k}" + ("" if v is True else f" {v}") for k, v in (s.get("args") or {}).items())
             out += [f"- Model: [{s['model']}](https://huggingface.co/{s['model']}), revision `{s.get('model_revision') or 'unknown'}`, on {s.get('gpus')} GPU{'s' if s.get('gpus') != 1 else ''}",
                     f"- Server: vLLM {s.get('vllm_version') or '(version unknown)'}" + (f" with `{flags}`" if flags else "") + ". Prefix caching is off, because repeated prompts would look faster than they are",
-                    f"- Image: `{s.get('image')}` (`{s.get('image_digest') or 'digest unknown'}`)", "- Load: `vllm bench serve` with random prompts, run on the machine itself, so no network time is included",
+                    f"- Image: `{s.get('image')}` (`{s.get('image_digest') or 'digest unknown'}`)", *_load(s),
                     "- Power is the mean while the GPUs were busy. Cost is the hourly price divided by the output tokens at that load"]
         elif s["use"] == "diag":
             out += [f"- Diagnostics: `dcgmi diag -r {s.get('level')}` from NVIDIA's image `{s.get('image')}` (`{s.get('image_digest') or 'digest unknown'}`)"]
         elif s["use"] == "burn":
             out += [f"- Matrix math: PyTorch from `{s['image']}` repeats one matrix product on every GPU and compares each result, while most of the memory holds a known pattern. With several GPUs, each also sends data to the next one at the same time"]
+    if (doc.get("metrics") or {}).get("status") == "ok":
+        out += [f"- NVIDIA's DCGM exporter, Prometheus and Grafana ran next to the test and read every GPU each {doc['metrics']['every_s']} seconds"]
     out += [f"- Test id: `{doc['test_id']}`. Results with the same id ran the same test"]
     if doc.get("reproduce"):
         out += ["", "Run the same test on your own GPU machine with [labagent](https://labagent.dev), which is open source:", "", "```bash", "pip install labagent", doc["reproduce"], "```"]
@@ -288,10 +322,10 @@ def text(doc: Dict[str, Any], con: Any) -> str:
             continue
         if step["use"] == "vllm":
             out.append(s(f"Inference: {step.get('model')}", "bold") + s(f"  (vLLM {step.get('vllm_version') or '?'}, {step.get('gpus')} GPU{'s' if step.get('gpus') != 1 else ''})", "gray"))
-            for name in dict.fromkeys(r["workload"] for r in step.get("results", [])):
-                rows = [r for r in step["results"] if r["workload"] == name]
+            for name, tool in dict.fromkeys((r["workload"], _client(r)) for r in step.get("results", [])):
+                rows = [r for r in step["results"] if (r["workload"], _client(r)) == (name, tool)]
                 n = rows[0]["repeats"]
-                out += [f"  {name}: {rows[0]['input_tokens']:,} tokens in, {rows[0]['output_tokens']:,} out, " + (f"median of {n} runs" if n > 1 else "1 run"), ""]
+                out += [f"  {name}{', AIPerf' if tool == 'aiperf' else ''}: {rows[0]['input_tokens']:,} tokens in, {rows[0]['output_tokens']:,} out, " + (f"median of {n} runs" if n > 1 else "1 run"), ""]
                 out += _table(s, [("Users", ""), ("Output", "tok/s"), ("TTFT", "p50 ms"), ("TTFT", "p95 ms"), ("Per token", "p50 ms"), ("Power", "W"),
                                   ("Cost", "$/1M out"), ("Spread", "%"), ("Failed", "")],
                               [[str(r["concurrency"]), _fixed(r["output_tok_s"], 1), _fixed(r["ttft_ms_p50"], 1), _fixed(r["ttft_ms_p95"], 1), _fixed(r["tpot_ms_p50"], 2),
@@ -303,6 +337,9 @@ def text(doc: Dict[str, Any], con: Any) -> str:
         name = f"Burn-in: {step.get('minutes')} minutes" if step["use"] == "burn" else "Speed of the machine" if step["use"] == "system" else "Security check" if step["use"] == "security" else step.get("name") or f"GPU diagnostics (DCGM level {step.get('level')})"
         out.append(s(name, "bold") + "  " + s(step["status"], _TONE.get(step["status"], "gray")))
         out += _wrapped("  " + step["summary"], 2, width) if step.get("summary") else []
+        if step["use"] == "diag" and step.get("measured"):
+            short = {"CPU to GPU": "To GPU", "GPU to CPU": "From GPU"}
+            out += [""] + _table(s, [("GPU", "")] + [(short.get(a, a), b) for a, b, _ in _DIAG], [[str(g["gpu"])] + [_fixed(g.get(k), 1) for _, _, k in _DIAG] for g in step["measured"]])
         if step["use"] == "system" and step.get("tests"):
             out += [""] + ["\n".join(_wrapped(f"  {k:<17}{v}", 19, width + 19)).replace(f"  {k:<17}", "  " + s(f"{k:<17}", "gray"), 1) for k, v in _facts(step)]
         if step["use"] == "system" and step.get("gpus"):

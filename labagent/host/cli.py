@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .. import __version__
 from ..console import Console
 from ..engine import StepError, state_dir
-from . import bench, check, profile, report, security
+from . import bench, check, metrics, profile, report, security
 
 TIMEOUT_S = 420                 # more than all of collect.sh's own limits that can realistically add up
 _MARK = {"ok": ("ok", "green"), "warn": ("warn", "yellow"), "fail": ("fail", "red"), "unknown": ("skip", "yellow"), "skip": ("skip", "gray")}
@@ -43,6 +43,7 @@ def add_parsers(sub) -> None:
     b.add_argument("--provider", metavar="NAME", help="Who runs the machine, for the report")
     b.add_argument("--price", type=float, metavar="USD", help="Dollars per hour, for the cost per million tokens (default: what the instance costs)")
     b.add_argument("--force", action="store_true", help="Go on when the machine check or a step fails")
+    b.add_argument("--metrics", action="store_true", help="Also record temperature, power, clock and memory with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg")
     b.add_argument("--dry-run", action="store_true", help="Print every command and stop. Logs in nowhere")
     b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ./labagent-bench/PROFILE-TIME)")
     b.add_argument("--json", action="store_true", help="Print the result as JSON instead of the table")
@@ -183,6 +184,19 @@ def _my_keys(given: Optional[str]) -> Tuple[str, ...]:
     return tuple(security.my_keys(files + (sorted(folder.glob("*.pub")) if folder.is_dir() else [])))
 
 
+def _tunnel(runner) -> str:
+    """How to see Grafana. It listens on the machine's own address only."""
+    words = ["ssh", "-N", "-L", f"127.0.0.1:{metrics.LOCAL_PORT}:127.0.0.1:{metrics.PORTS['grafana']}"]
+    if getattr(runner, "port", 22) != 22:
+        words += ["-p", str(runner.port)]
+    if getattr(runner, "known_hosts", None):
+        words += ["-o", f"UserKnownHostsFile={runner.known_hosts}"]
+    if getattr(runner, "key_file", None):
+        words += ["-i", runner.key_file, "-o", "IdentitiesOnly=yes"]
+    words.append(f"{getattr(runner, 'user', 'user')}@{getattr(runner, 'host', 'address')}")
+    return f"  watch it live: run this in another terminal, then open http://localhost:{metrics.LOCAL_PORT}\n    " + " ".join(quote(w) for w in words)
+
+
 def _stay_awake() -> None:
     """A Mac that goes to sleep drops the connection and loses the result. macOS's caffeinate ends by itself when this process does."""
     if sys.platform == "darwin":
@@ -202,7 +216,7 @@ def run_bench(args, ssh=None, **clock) -> int:
             raise HostError("--price must be more than 0")
         prof = profile.load(args.profile, args.model, args.param)
         if args.dry_run:
-            print(bench.plan(prof))
+            print(bench.plan(prof, args.metrics))
             return 0
         now = datetime.now(timezone.utc)
         folder = Path(args.output or f"labagent-bench/{prof['name']}-{now:%Y%m%d-%H%M%S}")
@@ -228,7 +242,8 @@ def run_bench(args, ssh=None, **clock) -> int:
             raise bench.BenchError("the ssh connection to the machine was lost")
         return rc, out, err
 
-    b = bench.Bench(prof, remote, say, price, args.force, os.environ.get("HF_TOKEN", ""), minimums=lambda: security.fetch(state_dir().parent / "minimum-versions.json"), my_keys=_my_keys(args.key), **clock)
+    b = bench.Bench(prof, remote, say, price, args.force, os.environ.get("HF_TOKEN", ""), minimums=lambda: security.fetch(state_dir().parent / "minimum-versions.json"), my_keys=_my_keys(args.key),
+                    watch=(lambda: say(_tunnel(runner))) if args.metrics else None, **clock)
     doc = {"schema": "labagent.host-bench/1", "labagent": __version__, "started_at": now.isoformat(timespec="seconds"), "provider": args.provider,
            "price_usd_hour": price, "test_id": profile.fingerprint(prof), "profile": prof, "reproduce": _again(args), **b.play()}
     doc["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -236,7 +251,7 @@ def run_bench(args, ssh=None, **clock) -> int:
     (folder / "result.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
     (folder / "report.md").write_text(md, encoding="utf-8")
     for name, body in b.raw.items():
-        (folder / "raw" / name).write_text(body, encoding="utf-8")
+        (folder / name if name.startswith("metrics.") else folder / "raw" / name).write_text(body, encoding="utf-8")
     print(json.dumps(doc, indent=2) if args.json else report.text(doc, Console(sys.stdout, args.color)))
     if b.findings is not None:
         gpus = ((doc.get("host") or {}).get("facts") or {}).get("gpus") or []
@@ -251,6 +266,7 @@ def run_bench(args, ssh=None, **clock) -> int:
     if why:
         say(f"report.md is marked as a draft: {', '.join(why)}")
     say(f"Saved: {folder.resolve()}\n  report.md    to publish\n  result.json  every number\n  raw/         what each tool printed"
+        + ("\n  metrics.csv  every reading, metrics.svg as a chart" if "metrics.svg" in b.raw else "")
         + ("\n  security.md  PRIVATE: for the provider, not for publishing" if b.findings is not None else ""))
     return 0 if doc["status"] == "ok" else 1
 
