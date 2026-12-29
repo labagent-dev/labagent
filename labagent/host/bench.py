@@ -13,8 +13,8 @@ from pathlib import Path
 from shlex import quote
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import check, metrics, security
-from .profile import CLIENTS
+from . import check, metrics, profile as profiles, security
+from .profile import CLIENTS, VLLM_CUDA12, VLLM_IMAGE
 
 BOX = "labagent-bench"
 AIPERF_BOX = "labagent-aiperf"
@@ -43,6 +43,12 @@ class DoesNotFit(BenchError):
 
 
 # ---- the scripts -----------------------------------------------------------------------------------------------------------------------
+
+def _gpu_env(image: str) -> str:
+    """These images refuse to start on a driver without their exact CUDA version, or on a GeForce card, although NVIDIA supports every CUDA 13 build
+    from R580 on and every CUDA 12 build from R525 on. _suit has already matched image and driver, so that check is switched off for them."""
+    return "-e NVIDIA_DISABLE_REQUIRE=1 " if image in (VLLM_IMAGE, VLLM_CUDA12) else ""
+
 
 def _flags(args: Dict[str, Any]) -> List[str]:
     out: List[str] = []
@@ -110,7 +116,7 @@ def serve_script(step: Dict[str, Any], docker: str, gpus: int, token: bool = Fal
         serve += ["--revision", step["revision"]]
     # The token goes in through a pipe, never on a command line.
     pre, env = ('printf \'HF_TOKEN=%s\\n\' "$HF_TOKEN" | ', " --env-file /dev/stdin") if token else ("", "")
-    return (f"{pre}{docker} run -d --name {BOX} --label labagent=bench --gpus {quote(device)} --ipc=host{env} -e HF_HOME=/hf -v {quote(step['cache'])}:/hf "
+    return (f"{pre}{docker} run -d --name {BOX} --label labagent=bench --gpus {quote(device)} --ipc=host{env} {_gpu_env(step['image'])}-e HF_HOME=/hf -v {quote(step['cache'])}:/hf "
             f"--entrypoint vllm {quote(step['image'])} {' '.join(quote(a) for a in serve + _flags(step['args']))}\n")
 
 
@@ -176,14 +182,14 @@ def load_script(step: Dict[str, Any], docker: str, work: Dict[str, Any], users: 
 def burn_script(step: Dict[str, Any], docker: str) -> str:
     """Detached, so a dropped connection does not end it. It stops by itself when the time is up."""
     code = Path(__file__).with_name("burn_gpu.py").read_text(encoding="utf-8")
-    return (f"{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host -e BURN_MINUTES={step['minutes']} -e BURN_MEMORY={step['memory']} "
+    return (f"{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host {_gpu_env(step['image'])}-e BURN_MINUTES={step['minutes']} -e BURN_MEMORY={step['memory']} "
             f"--entrypoint python3 {quote(step['image'])} -c {quote(code)}\n")
 
 
 def system_script(step: Dict[str, Any], docker: str) -> str:
     """Detached like the burn. The disk test writes where the models are kept, because that is the disk that matters."""
     code = Path(__file__).with_name("system_test.py").read_text(encoding="utf-8")
-    return (f"{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host -v {quote(step['cache'])}:/hf -e SYSTEM_SECONDS={step['seconds']} "
+    return (f"{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host {_gpu_env(step['image'])}-v {quote(step['cache'])}:/hf -e SYSTEM_SECONDS={step['seconds']} "
             f"-e SYSTEM_DISK_GB={step['disk_gb']} -e SYSTEM_SKIP={'' if step['network'] else 'network'} --entrypoint python3 {quote(step['image'])} -c {quote(code)}\n")
 
 
@@ -464,6 +470,7 @@ class Bench:
                     self.log(f"  warning: {c['id']}: {c['summary']}")
             if (self.facts.get("docker") or {}).get("access") == "root":
                 self.docker = "sudo -n docker"
+            self._suit(doc)
             self._room()
             if self.watch:
                 self._record(doc)
@@ -538,6 +545,17 @@ class Bench:
             self._run(metrics.stop_script(self.docker), 120)
         except ValueError:
             self.log(f"  warning: the metrics containers may still run. On the machine: {self.docker} rm -f -v " + " ".join(f"labagent-{n}" for n in metrics.IMAGES))
+
+    def _suit(self, doc: Dict[str, Any]) -> None:
+        """The machine keeps its driver: the test uses an image that fits it. Another image is another test, so the result gets the id of what ran."""
+        branch = str(self.facts.get("driver") or "").split(".")[0]
+        if not branch.isdigit() or int(branch) >= check.CUDA13_BRANCH or not any(s.get("image") == VLLM_IMAGE for s in self.profile["steps"]):
+            return
+        if int(branch) < check.MIN_BRANCH and not self.force:
+            raise BenchError(f"driver {self.facts['driver']} is too old for this test: it needs R{check.MIN_BRANCH} or newer")
+        self.profile = profiles.for_cuda12(self.profile)
+        doc.update(profile=self.profile, test_id=profiles.fingerprint(self.profile))
+        self.log(f"  driver {self.facts['driver']} runs CUDA 12, so this run uses {VLLM_CUDA12}")
 
     def _room(self) -> None:
         """Say no before downloading gigabytes that cannot fit."""

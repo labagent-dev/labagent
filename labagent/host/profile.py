@@ -13,6 +13,8 @@ import yaml
 DIR = Path(__file__).with_name("profiles")
 DCGM = "nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubuntu24.04"      # NVIDIA's image, with the test programs for CUDA 12 and 13
 AIPERF = "nvcr.io/nvidia/ai-dynamo/aiperf:0.15.0"               # NVIDIA's load generator, 0.5 GB
+# The vLLM image of the built-in profiles, and the newest one vLLM publishes for CUDA 12: older drivers (R525 to R575) get that one instead.
+VLLM_IMAGE, VLLM_CUDA12 = "vllm/vllm-openai:v0.36.0", "vllm/vllm-openai:v0.32.0-cu129"
 CLIENTS = {"vllm": ("vllm",), "aiperf": ("aiperf",), "both": ("vllm", "aiperf")}     # who sends the requests and takes the time
 VLLM = {"client": "vllm", "aiperf_image": AIPERF, "gpus": "all", "args": {}, "revision": "", "repeats": 3, "requests_per_user": 8, "min_requests": 10, "warmups": 4, "seed": 0,
         "start_timeout_min": 60, "cache": "labagent-hf", "needs": {}, "on_failure": "stop", "workloads": [{"name": "chat", "input_tokens": 1024, "output_tokens": 256}], "concurrency": [1, 8, 32]}
@@ -207,6 +209,11 @@ def _vllm(s) -> None:
             raise ProfileError(f"workload {w['name']} is longer than max-model-len {limit}")
     if len({w["name"] for w in s["workloads"]}) != len(s["workloads"]):
         raise ProfileError("two vllm workloads have the same name")
+
+
+def for_cuda12(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """The same profile for a driver that cannot run CUDA 13. An image you chose yourself stays."""
+    return {**doc, "steps": [{**s, "image": VLLM_CUDA12} if s.get("image") == VLLM_IMAGE else s for s in doc["steps"]]}
 
 
 def fingerprint(doc: Dict[str, Any]) -> str:

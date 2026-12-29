@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `host bench` works with the driver the machine has. With R525 to R575 it uses the vLLM image for CUDA 12 instead of failing with "unsatisfied condition: cuda>=13.2",
+  and GeForce cards are no longer refused by the image's own list of cards. `host check` no longer warns about these drivers.
+- The security step of `host bench` says `fix` only for a hole that lets someone take the machine over. Older versions and waiting updates are now one quiet line,
+  with the details in `security.md`. Password logins and an open Docker socket are `look`.
 - API keys work the same on every cloud: the environment variable, then the `[cloud]` section of `~/.labagent/credentials`, then
   `~/.labagent/keys/<cloud>_api_key`. Shadeform was the one cloud without a key file: `keys/shadeform_api_key` now works. Existing setups need no change.
 - Fix: `cloud list` told Nebius Devlab users to use a `[nebius-devlab]` section that was never read. It is `[nebius]`, the same login as Nebius.

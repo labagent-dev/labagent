@@ -374,13 +374,16 @@ def security_text(found: List[Dict[str, Any]], verdict: str, con: Any) -> str:
     s, width = con.s, min(max(con.width, 60), 110)
     out = [s("Security", "bold") + f"  {verdict}" + s("  (private)", "gray")]
     for f in found:
-        if f["status"] == "ok":
+        if f["status"] in ("ok", "note"):
             continue
         lead = f"  {f['status']:<8}{f['id']:<14}"
         lines = _wrapped(lead + f["summary"], len(lead), width + len(lead))
         out += [lines[0].replace(f["status"], s(f["status"], "red" if f["status"] == "fix" else "yellow"), 1)] + lines[1:]
         if f["fix"]:
             out += [s(x, "cyan") for x in _wrapped(" " * len(lead) + "fix: " + f["fix"], len(lead) + 5, width + len(lead))]
+    older = [f["id"] for f in found if f["status"] == "note"]
+    if older:                                                   # one quiet line: an old version is normal, and the details are in the file
+        out += [s(x, "gray") for x in _wrapped(f"  Newer versions exist for: {', '.join(older)}. Not needed for this test, details in security.md", 2, width)]
     return "\n".join(out + [""])
 
 

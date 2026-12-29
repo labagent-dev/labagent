@@ -16,6 +16,8 @@ labagent host bench demo --dry-run                            # print every comm
 
 The machine needs a working driver, Docker and the NVIDIA Container Toolkit: `labagent host check` says what is missing. The bench does not install those.
 
+The machine keeps its driver. From R580 on, the built-in profiles use the vLLM image for CUDA 13 (`v0.36.0`). With R525 to R575 they use the newest one for CUDA 12 (`v0.32.0-cu129`): labagent picks it, says so, and the result gets its own test id, because another vLLM version is another test. An image you name yourself is never changed.
+
 ## What it does on the machine
 
 1. The same checks as `labagent host check`. It stops if one fails (`--force` goes on).
@@ -73,14 +75,22 @@ These are measurements, not grades. It warns when a test could not run, when a P
 
 | Part | What it looks for |
 |---|---|
-| Versions | NVIDIA driver, Container Toolkit, Docker, containerd, runc and the Ubuntu kernel, against the minimum versions of [ClusterMAX](https://clustermax.semianalysis.com/) (your computer downloads the table) |
+| Critical versions | NVIDIA Container Toolkit before 1.17.8 (CVE-2025-23266) and runc before 1.1.12 (CVE-2024-21626): a container can take over the whole machine |
+| Other versions | NVIDIA driver, Container Toolkit, Docker, containerd, runc and the Ubuntu kernel, against the minimum versions of [ClusterMAX](https://clustermax.semianalysis.com/) (your computer downloads the table) |
 | Updates, restart | Security updates that wait (from the machine's own package list, which may be old), and fixes that need a restart |
 | Ports | What listens on the network besides ssh. A firewall at the provider cannot be seen |
 | ssh | Password and root logins, and other ways to decide who may log in |
 | Leftovers | ssh keys that are not on your computer, accounts with a password, login files and command history in the home folders. Files are not opened |
 | Docker, BMC | Docker's control port and socket, and whether the server's management controller is visible |
 
-Results are `fix`, `look` (only you or the provider can tell whether it is right), `ok` or `unknown`. They go to the terminal, `security.md` and `security.json`, readable only by you. **They are never in `report.md` or `result.json`, and they do not fail the run.** Send `security.md` to the provider and give them time to fix it before you write about it. It is not a complete security review.
+An old version is normal on a rented machine, so it is not a failure. Results are:
+
+- `fix`: a hole that lets someone take the machine over. Only these: the two critical versions above, Docker's control port open to the network, logins with an empty password, and a second account with root's power.
+- `look`: only you or the provider can tell whether it is right, for example an ssh key you do not know or password logins.
+- `note`: a newer version with fixes exists, or updates wait. The terminal shows one line for all of them; the details are in `security.md`.
+- `ok`, or `unknown` when it could not be read.
+
+ The findings go to the terminal, `security.md` and `security.json`, readable only by you. **They are never in `report.md` or `result.json`, and they do not fail the run.** Send `security.md` to the provider and give them time to fix it before you write about it. It is not a complete security review.
 
 ## LLM: several models
 
@@ -149,4 +159,4 @@ The folder (`--output`, default `./labagent-bench/PROFILE-TIME`) holds `report.m
 
 **Verified on 2026-12-28**, on rented machines with one GPU: the tiny model of the `smoke` profile and the whole `burn` profile (DCGM level 4, then 15 minutes of matrix math) on an RTX A6000; `burn` with `--metrics`, DCGM level 2 and 5 minutes on an A100 80GB. On that A100 the matrix math drew only 63% of the 500 W power limit, so there it is not a full load, and labagent warns about it.
 
-**Not verified yet:** the `system` step, `qwen3-8b` and `llm` on a GPU, `--metrics` next to DCGM level 4, AIPerf started by labagent (the same image and options ran by hand on both GPUs), and any machine with more than one GPU. Those are tested with a stub Docker and a made-up machine. The burn program also ran on a CPU, where it caught a wrong product, a flipped memory bit, data that arrived wrong and a GPU error put in on purpose.
+**Not verified yet:** the CUDA 12 image on a driver older than R580, the `system` step, `qwen3-8b` and `llm` on a GPU, `--metrics` next to DCGM level 4, AIPerf started by labagent (the same image and options ran by hand on both GPUs), and any machine with more than one GPU. Those are tested with a stub Docker and a made-up machine. The burn program also ran on a CPU, where it caught a wrong product, a flipped memory bit, data that arrived wrong and a GPU error put in on purpose.

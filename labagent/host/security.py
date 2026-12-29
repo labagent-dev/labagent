@@ -1,7 +1,9 @@
 """Known security problems of a machine, from what security.sh printed. Reading only, and private: the findings are for you and the provider, so they
 go into files of their own and never into report.md or result.json.
 
-A finding is `fix`, `look` (only you or the provider can tell whether it is right), `ok` or `unknown` (could not be read: never reported as ok).
+A finding is `fix` (a hole that lets someone take the machine over: see CRITICAL, and Docker or a login open to anyone), `look` (only you or the
+provider can tell whether it is right), `note` (an older version, or an update that waits: normal, and no reason to stop), `ok` or `unknown` (could
+not be read: never reported as ok).
 The minimum versions come from SemiAnalysis' ClusterMAX table (Apache-2.0), fetched by this computer, not by the machine."""
 from __future__ import annotations
 
@@ -16,7 +18,11 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 MINIMUMS = "https://semianalysisai.github.io/ClusterMAX/minimum-versions.json"
 RELEASES = {"22.04": "ubuntuJammy", "24.04": "ubuntuNoble", "26.04": "ubuntuResolute"}
-WORD = {"fix": "to fix", "look": "to look at", "ok": "ok", "unknown": "not checked"}
+WORD = {"fix": "to fix", "look": "to look at", "unknown": "not checked", "note": "optional", "ok": "ok"}
+# The only old versions that are a must-fix. Keep this list short: a public, easy attack that takes over the whole machine, not merely "a newer
+# version has fixes". Fixed versions read from the GitHub advisory and NVD on 2026-12-29.
+CRITICAL = {"toolkit": ("1.17.8", "CVE-2025-23266", "https://github.com/advisories/GHSA-vmg3-7v43-9g23"),
+            "runc": ("1.1.12", "CVE-2024-21626", "https://github.com/opencontainers/runc/security/advisories/GHSA-xr7r-f8xq-vfvv")}
 
 
 def script() -> str:
@@ -76,6 +82,14 @@ def _when(text: Any) -> Optional[datetime]:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+def _critical(v: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Needs no version table, so it also works offline. The distribution's own packages are left out: their numbers do not show their fixes."""
+    return [{"id": key, "status": "fix", "summary": f"{name} {v[key]} has {cve}: a container can take over the whole machine",
+             "fix": f"Update {name} to {least} or newer ({link})"}
+            for key, name in (("toolkit", "NVIDIA Container Toolkit"), ("runc", "runc")) for least, cve, link in [CRITICAL[key]]
+            if _numbers(v.get(key, "")) and _old(v[key], least) and not v.get("distro_" + key)]
+
+
 def _versions(v: Dict[str, str], table: Dict[str, Any]) -> List[Dict[str, Any]]:
     out, parts = [], table["components"]
     add = lambda i, status, text, fix=None: out.append({"id": i, "status": status, "summary": text, "fix": fix})      # noqa: E731
@@ -84,11 +98,11 @@ def _versions(v: Dict[str, str], table: Dict[str, Any]) -> List[Dict[str, Any]]:
         branch, link = have.split(".")[0], d.get("advisory", "")
         least = (d.get("branches") or {}).get(branch)
         if least and _old(have, least):
-            add("driver", "fix", f"NVIDIA driver {have} is missing security fixes that are in {least}", f"Update the driver to {least} or newer ({link})")
+            add("driver", "note", f"NVIDIA driver {have} is missing security fixes that are in {least}", f"Update the driver to {least} or newer ({link})")
         elif least:
             add("driver", "ok", f"NVIDIA driver {have} has the fixes of NVIDIA's latest bulletin for branch {branch}")
         elif branch in (d.get("retiredBranches") or {}):
-            add("driver", "fix", f"NVIDIA driver {have}: branch {branch} gets no security fixes any more", f"Move to branch {', '.join(d.get('branches') or [])} ({link})")
+            add("driver", "note", f"NVIDIA driver {have}: branch {branch} gets no security fixes any more", f"Move to branch {', '.join(d.get('branches') or [])} ({link})")
         else:
             add("driver", "unknown", f"NVIDIA driver {have}: branch {branch} is not in the version table")
     for key, name, part in (("toolkit", "NVIDIA Container Toolkit", "nvidiaContainerToolkit"), ("docker", "Docker", "docker"), ("containerd", "containerd", "containerd"), ("runc", "runc", "runc")):
@@ -110,7 +124,7 @@ def _versions(v: Dict[str, str], table: Dict[str, Any]) -> List[Dict[str, Any]]:
         if not least:
             add(key, "unknown", f"{name} {have} is not in the version table")
         elif _old(have, least):
-            add(key, "fix", f"{name} {have} is missing security fixes that are in {least}", f"Update {name} to {least} or newer ({d.get('advisory', '')})")
+            add(key, "note", f"{name} {have} is missing security fixes that are in {least}", f"Update {name} to {least} or newer ({d.get('advisory', '')})")
         else:
             add(key, "ok", f"{name} {have} has the known fixes")
     return out
@@ -138,7 +152,7 @@ def _kernel(o: Dict[str, str], table: Dict[str, Any], now: datetime) -> Dict[str
     text = (f"kernel {have} is missing fixes for {len(missing)} problem{'s' if len(missing) != 1 else ''} rated high or critical by Ubuntu" + (f", {len(critical)} of them critical ({', '.join(sorted(critical)[:3])})" if critical else "")
             + (f". The first of these fixes came out on {min(dates):%Y-%m-%d}" if dates else "") + ". Not every one matters on a GPU machine"
             + (". Livepatch is installed and may cover some of them" if o.get("livepatch") else ""))
-    return {"id": "kernel", "status": "look" if o.get("livepatch") else "fix", "summary": text, "fix": f"sudo apt update && sudo apt full-upgrade, then restart. The fixes are in build {least} or newer"}
+    return {"id": "kernel", "status": "note", "summary": text, "fix": f"sudo apt update && sudo apt full-upgrade, then restart. The fixes are in build {least} or newer"}
 
 
 def _listeners(text: str) -> List[Tuple[str, int, str]]:
@@ -163,8 +177,10 @@ def evaluate(parts: Dict[str, Tuple[int, str]], table: Optional[Dict[str, Any]],
     add = lambda i, status, text, fix=None: out.append({"id": i, "status": status, "summary": text, "fix": fix})      # noqa: E731
     o = _kv(get("os")[1])
 
+    have = _kv(get("versions")[1])
+    out += _critical(have)
     if table:
-        out += _versions(_kv(get("versions")[1]), table) + [_kernel(o, table, now)]
+        out += [f for f in _versions(have, table) if f["id"] not in {c["id"] for c in out}] + [_kernel(o, table, now)]
     else:
         add("versions", "unknown", "the table of minimum versions could not be downloaded")
 
@@ -175,9 +191,9 @@ def evaluate(parts: Dict[str, Tuple[int, str]], table: Optional[Dict[str, Any]],
     if rc:
         add("updates", "unknown", "waiting updates could not be read (apt only)")
     elif waiting:
-        add("updates", "fix", f"{len(waiting)} security update{'s are' if len(waiting) != 1 else ' is'} waiting: {', '.join(waiting[:6])}{' ...' if len(waiting) > 6 else ''}{stale}", "sudo apt update && sudo apt upgrade")
+        add("updates", "note", f"{len(waiting)} security update{'s are' if len(waiting) != 1 else ' is'} waiting: {', '.join(waiting[:6])}{' ...' if len(waiting) > 6 else ''}{stale}", "sudo apt update && sudo apt upgrade")
     else:
-        add("updates", "look" if stale else "ok", "no security update is waiting" + stale, "sudo apt update, then look again" if stale else None)
+        add("updates", "note" if stale else "ok", "no security update is waiting" + stale, "sudo apt update, then look again" if stale else None)
 
     flag = _kv(get("reboot")[1]).get("flag")
     kind = lambda k: re.sub(r"^[\d.]+-\d+-?", "", k)      # noqa: E731
@@ -185,9 +201,9 @@ def evaluate(parts: Dict[str, Tuple[int, str]], table: Optional[Dict[str, Any]],
     run = o.get("kernel", "")
     newer = [l[10:] for l in get("reboot")[1].splitlines() if l.startswith("installed=") and kind(l[10:]) == kind(run) and build(l[10:]) > build(run)]
     if newer:
-        add("restart", "fix", f"kernel {max(newer, key=build)} is installed, but {run} is still running", "Restart the machine")
+        add("restart", "note", f"kernel {max(newer, key=build)} is installed, but {run} is still running", "Restart the machine")
     elif flag == "yes":
-        add("restart", "fix", "installed updates need a restart", "Restart the machine")
+        add("restart", "note", "installed updates need a restart", "Restart the machine")
     else:
         add("restart", "ok" if flag else "unknown", "no restart is waiting" if flag else "could not be read")
 
@@ -209,7 +225,7 @@ def evaluate(parts: Dict[str, Tuple[int, str]], table: Optional[Dict[str, Any]],
         other = [k for k in ("authorizedkeyscommand", "trustedusercakeys") if ssh.get(k, "none") != "none"]
         if other:
             add("ssh_other", "look", f"logins are also decided by {' and '.join(other)}, not only by the key files", "Ask the provider who can log in this way")
-        add("ssh", "fix" if bad else "ok", ". ".join(bad) or "only key logins", "In /etc/ssh/sshd_config: PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin prohibit-password" if bad else None)
+        add("ssh", "fix" if ssh.get("permitemptypasswords") == "yes" else "look" if bad else "ok", ". ".join(bad) or "only key logins", "In /etc/ssh/sshd_config: PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin prohibit-password" if bad else None)
 
     rc, text = get("ports")
     if rc:
@@ -273,7 +289,7 @@ def evaluate(parts: Dict[str, Tuple[int, str]], table: Optional[Dict[str, Any]],
     mode = _kv(text).get("mode", "")
     if not rc and mode:
         open_ = mode[-1:] in "2367"
-        add("docker_socket", "fix" if open_ else "ok", "every account can control Docker, which is the same as root" if open_ else "Docker is limited to root and its group",
+        add("docker_socket", "look" if open_ else "ok", "every account can control Docker, which is the same as root" if open_ else "Docker is limited to root and its group",
             "sudo chmod 660 /var/run/docker.sock" if open_ else None)
 
     devices = [l[7:] for l in get("bmc")[1].splitlines() if l.startswith("device=")]
@@ -282,14 +298,19 @@ def evaluate(parts: Dict[str, Tuple[int, str]], table: Optional[Dict[str, Any]],
             "The provider should block it, or reset the controller between customers")
     else:
         add("bmc", "ok", "the server's management controller is not visible from here" + (" (virtual machine)" if o.get("virt") not in (None, "", "none") else ""))
-    order = {"fix": 0, "look": 1, "unknown": 2, "ok": 3}
-    return sorted(out, key=lambda f: order[f["status"]])
+    order = list(WORD)
+    return sorted(out, key=lambda f: order.index(f["status"]))
 
 
 def verdict(found: List[Dict[str, Any]]) -> str:
     n = {k: sum(f["status"] == k for f in found) for k in WORD}
-    bad = [f"{n[k]} {WORD[k]}" for k in ("fix", "look", "unknown") if n[k]]
-    return ", ".join(bad + [f"{n['ok']} ok"]) if bad else "no known problems found in these checks"
+    n["note"] = len(notes(found))
+    bad = [f"{n[k]} {WORD[k]}" for k in ("fix", "look", "unknown") if n[k]] + [f"{n['note']} optional update{'s' if n['note'] != 1 else ''}"] * bool(n["note"])
+    return ", ".join(["nothing critical"] * (not n["fix"]) + bad + [f"{n['ok']} ok"]) if bad else "no known problems found in these checks"
+
+
+def notes(found: List[Dict[str, Any]]) -> List[str]:
+    return [f["id"] for f in found if f["status"] == "note"]
 
 
 def markdown(found: List[Dict[str, Any]], about: Dict[str, Any], table: Optional[Dict[str, Any]]) -> str:
@@ -299,7 +320,8 @@ def markdown(found: List[Dict[str, Any]], about: Dict[str, Any], table: Optional
            f"Checked {about['date']}. {about['machine']}. Result: {verdict(found)}.", "", "| Result | Check | Found | What to do |", "|---|---|---|---|"]
     out += [f"| {WORD[f['status']]} | {f['id']} | {cell(f['summary'])} | {cell(f['fix'])} |" for f in found]
     out += ["", "## What this is", "", "Settings and versions were read on the rented machine itself. Nothing was changed, no attack was tried, no file with a secret was opened, and no other machine was contacted. "
-            "It is not a complete security review: no finding means that these checks found nothing."]
+            "It is not a complete security review: no finding means that these checks found nothing.", "",
+            "**To fix** is kept for holes that let someone take the machine over. **Optional** means that a newer version with fixes exists: normal on a rented machine, and worth doing at the next image update."]
     if table:
         out += ["", f"Minimum versions: [ClusterMAX]({MINIMUMS}) by SemiAnalysis, refreshed {str(table.get('refreshed', ''))[:10] or 'on an unknown date'}."]
     return "\n".join(out + [""])
