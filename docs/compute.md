@@ -1,6 +1,6 @@
 # Clouds, offers and SSH keys
 
-Commands that answer "what can I rent, from whom, for how much, and what do I type into `instance create`?". They create and change nothing, except `ssh-key add`, which adds one public SSH key to your cloud account (free, and you can delete it there). 
+Commands that answer "what can I rent, from whom, for how much, and what do I type into `instance create`?". They create and change nothing, except `ssh-key add`, which adds one public SSH key to your cloud account (free, and you can delete it there).
 
 ```bash
 labagent cloud list                                      # which clouds are wired in, and whether each one's key is set

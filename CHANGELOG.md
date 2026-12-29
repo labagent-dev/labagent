@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Test results go to `~/.labagent/bench-results/`, not into the folder you happen to be in. `--output` still names another place.
+- Removed the last of the RAG lab: its dev container, and the messages for the old `rag`, `dataset`, `bootstrap-path` and `ask` commands.
 - Six short commands: `offers [GPU]`, `create FILE`, `list [NAME]`, `audit [TARGET]`, `delete NAME`, `mcp`. Each gives its whole answer without more flags: `list` shows the ssh command,
   price and end time, and `audit` is the machine check and the security check in one, read only. `audit --profile NAME|FILE` runs a load test and asks first (`--yes` skips that).
   The older commands (`instance create`, `offer list`, `host bench` ...) keep working. A mistake is answered in one line. [A prompt](docs/claude-prompt.md) for Claude to write the YAML file.

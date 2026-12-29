@@ -230,7 +230,7 @@ def test_a_cohort_that_is_too_long_or_not_one_line_is_refused(home, capsys, text
 
 @pytest.mark.parametrize("old, new", [
     ("launch", "labagent create"), ("destroy", "labagent delete"), ("status", "labagent list"), ("packs", "instance kinds"),
-    ("compute", "labagent offers"), ("run", "create --job"), ("rag", "GPU instances only"), ("ask", "GPU instances only"),
+    ("compute", "labagent offers"), ("run", "create --job"),
 ])
 def test_a_replaced_command_names_what_to_use_instead(capsys, old, new):
     assert cli.main([old, "x"]) == 2

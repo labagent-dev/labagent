@@ -1,7 +1,7 @@
 {
  "packs": [
   {
-   "id": "rag-ide",
+   "id": "web-ide",
    "title": "Browser IDE lab",
    "summary": "A web IDE for each learner.",
    "platforms": [

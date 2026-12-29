@@ -27,7 +27,7 @@ const holder = async (cred: string) => (await queryFirst<{ learner_id: string | 
 
 beforeEach(async () => {
   await freshDb(); await seedBasics();
-  await syncLabs(JSON.stringify({ packs: [gpu, { id: 'rag-ide', title: 'IDE', summary: 's', platforms: ['local'], cost_tier: 'metered', params: [] }] }));
+  await syncLabs(JSON.stringify({ packs: [gpu, { id: 'web-ide', title: 'IDE', summary: 's', platforms: ['local'], cost_tier: 'metered', params: [] }] }));
 });
 
 describe('giving a synced machine to a cohort', () => {
@@ -85,7 +85,7 @@ describe('giving a synced machine to a cohort', () => {
   });
 
   it('refuses a cohort without that lab, an ended cohort, a machine that is gone, a console-launched machine, and anyone but an admin', async () => {
-    const other = await createCohort(ins, { name: 'IDE cohort', labs: [{ lab: 'rag-ide', platform: 'local' }], ...OPEN, learners: '' });
+    const other = await createCohort(ins, { name: 'IDE cohort', labs: [{ lab: 'web-ide', platform: 'local' }], ...OPEN, learners: '' });
     const c = await createCohort(ins, { name: 'Workshop', labs: [{ lab: GPU_LAB }], ...OPEN, learners: 'l@example.com' });
     await machine('sync-vm', 1); await machine('sync-dead', 1, GPU_LAB, 'destroyed'); await machine('console-made', 1);
     await expect(setMachineClass(admin, 'sync-vm', other.id)).rejects.toThrow(/does not have this lab/);
@@ -159,7 +159,7 @@ describe('a cohort named in the launch file', () => {
   });
 
   it('a name that matches no cohort, a cohort without this lab or an ended cohort leaves the machine alone', async () => {
-    await createCohort(ins, { name: 'IDE only', labs: [{ lab: 'rag-ide', platform: 'local' }], ...OPEN, learners: 'l@example.com' });
+    await createCohort(ins, { name: 'IDE only', labs: [{ lab: 'web-ide', platform: 'local' }], ...OPEN, learners: 'l@example.com' });
     const ended = await createCohort(ins, { name: 'Old', labs: [{ lab: GPU_LAB }], ...OPEN, learners: 'l@example.com' });
     await execute("UPDATE cohorts SET status = 'ended' WHERE id = ?", [ended.id]);
     for (const name of ['No such cohort', 'IDE only', 'Old']) { await sync(name); expect(await classOf()).toBeNull(); expect(await holders()).toEqual([null, null, null]); }

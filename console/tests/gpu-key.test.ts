@@ -175,7 +175,7 @@ describe('a failed GPU launch never keeps billing', () => {
   });
 
   it('leaves other labs alone: a failed launch of a cohort lab still waits for the sweep', async () => {
-    await execute("INSERT INTO instances (id, owner_id, lab_slug, labagent_name, platform, status, hours, created_at, updated_at) VALUES ('x1','l1','rag-ide','lab-x1','local','launching',4,?,?)", [new Date(T0).toISOString(), new Date(T0).toISOString()]);
+    await execute("INSERT INTO instances (id, owner_id, lab_slug, labagent_name, platform, status, hours, created_at, updated_at) VALUES ('x1','l1','web-ide','lab-x1','local','launching',4,?,?)", [new Date(T0).toISOString(), new Date(T0).toISOString()]);
     await execute("INSERT INTO jobs (id, type, input, status, runner, instance_id, created_by, created_at, updated_at) VALUES ('jx','launch','{}','running','local','x1','l1',?,?)", [new Date(T0).toISOString(), new Date(T0).toISOString()]);
     const r = await applyResult('jx', { command: 'launch', status: 'failed', error: 'boom' });
     expect(r.followUp).toBeUndefined();
@@ -216,7 +216,7 @@ describe('the sweep and failed GPU sessions', () => {
   });
 
   it('keeps the old wait for a failed launch of any other lab', async () => {
-    await add('o1', { lab: 'rag-ide', updated: iso(-1) });
+    await add('o1', { lab: 'web-ide', updated: iso(-1) });
     expect(await run()).toMatchObject({ destroyQueued: 0 });
     await execute("UPDATE instances SET updated_at = ? WHERE id = 'o1'", [iso(-31)]);
     expect(await run()).toMatchObject({ destroyQueued: 1 });

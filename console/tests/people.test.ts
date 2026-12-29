@@ -58,8 +58,8 @@ describe('people', () => {
   });
   it('counts live labs for a signed-in person', async () => {
     await savePerson(admin, { email: 'l@example.com', firstName: 'Lee' });
-    await execute("INSERT INTO instances (id,owner_id,lab_slug,labagent_name,platform,status,created_at,updated_at) VALUES ('x1','l1','rag-ide','n1','local','running',?,?)", [NOW, NOW]);
-    await execute("INSERT INTO instances (id,owner_id,lab_slug,labagent_name,platform,status,created_at,updated_at) VALUES ('x2','l1','rag-ide','n2','local','destroyed',?,?)", [NOW, NOW]);
+    await execute("INSERT INTO instances (id,owner_id,lab_slug,labagent_name,platform,status,created_at,updated_at) VALUES ('x1','l1','web-ide','n1','local','running',?,?)", [NOW, NOW]);
+    await execute("INSERT INTO instances (id,owner_id,lab_slug,labagent_name,platform,status,created_at,updated_at) VALUES ('x2','l1','web-ide','n2','local','destroyed',?,?)", [NOW, NOW]);
     expect((await listPeople(admin, { search: 'lee' }))[0].live_labs).toBe(1);
   });
   it('imports a pasted list, creating departments and skipping bad lines', async () => {
@@ -73,7 +73,7 @@ describe('people', () => {
 describe('class sections', () => {
   it('can be tied to a department and rejects an unknown one', async () => {
     const d = await saveDepartment(admin, { name: 'Risk' });
-    const base = { name: 'Nov', lab: 'rag-ide', platform: 'local', startsAt: '2026-11-01T00:00:00Z', endsAt: '2026-11-30T00:00:00Z', budgetDollars: 0, maxHours: 4, learners: '' };
+    const base = { name: 'Nov', lab: 'web-ide', platform: 'local', startsAt: '2026-11-01T00:00:00Z', endsAt: '2026-11-30T00:00:00Z', budgetDollars: 0, maxHours: 4, learners: '' };
     const c = await createCohort(trainer, { ...base, departmentId: d.id, description: 'Risk team' });
     expect(c.department_id).toBe(d.id);
     await expect(createCohort(trainer, { ...base, name: 'Dec', departmentId: 'nope' })).rejects.toThrow(/department/);

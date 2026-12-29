@@ -20,11 +20,11 @@ beforeEach(async () => {
 async function seed() {
   await execute("INSERT INTO users (id,email,name,launchpad_role,role,first_seen_at,last_seen_at) VALUES ('i1','i@example.com','Ina','trainer','instructor',?,?)", [NOW, NOW]);
   await execute("INSERT INTO users (id,email,name,launchpad_role,role,first_seen_at,last_seen_at) VALUES ('l1','l@example.com','Lee','learner','learner',?,?)", [NOW, NOW]);
-  await syncLabs(catalog('rag-ide'));
+  await syncLabs(catalog('web-ide'));
 }
 const instance = (id: string, name: string, extra = '') =>
   execute(`INSERT INTO instances (id, owner_id, lab_slug, labagent_name, platform, created_at, updated_at${extra ? ', status' : ''}) VALUES (?,?,?,?,?,?,?${extra ? ',?' : ''})`,
-    [id, 'l1', 'rag-ide', name, 'local', NOW, NOW, ...(extra ? [extra] : [])]);
+    [id, 'l1', 'web-ide', name, 'local', NOW, NOW, ...(extra ? [extra] : [])]);
 
 describe('schema', () => {
   it('applies twice without error', async () => {
@@ -65,14 +65,14 @@ describe('schema', () => {
   });
   it('enrolls an email once per cohort', async () => {
     await seed();
-    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,created_at) VALUES ('c1','Oct','i1','rag-ide','local',?,?,?)", [NOW, NOW, NOW]);
+    await execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,created_at) VALUES ('c1','Oct','i1','web-ide','local',?,?,?)", [NOW, NOW, NOW]);
     const enroll = (id: string) => execute("INSERT INTO enrollments (id,cohort_id,learner_email,created_at) VALUES (?, 'c1','l@example.com',?)", [id, NOW]);
     await enroll('e1');
     await expect(enroll('e2')).rejects.toThrow();
   });
   it('limits session hours to 1..24', async () => {
     await seed();
-    await expect(execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,max_hours_per_session,created_at) VALUES ('c','x','i1','rag-ide','local',?,?,48,?)", [NOW, NOW, NOW])).rejects.toThrow();
+    await expect(execute("INSERT INTO cohorts (id,name,instructor_id,lab_slug,platform,starts_at,ends_at,max_hours_per_session,created_at) VALUES ('c','x','i1','web-ide','local',?,?,48,?)", [NOW, NOW, NOW])).rejects.toThrow();
   });
 });
 

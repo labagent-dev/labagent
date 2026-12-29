@@ -147,7 +147,7 @@ vLLM's own metrics (queue, tokens per second) are not recorded. The exporter rea
 
 ## Results
 
-The folder (`--output`, default `./labagent-bench/PROFILE-TIME`) holds `report.md` (a page for a website), `result.json` (schema `labagent.host-bench/1`) and `raw/`, what each tool printed. The terminal shows a short table; the image digest, the model revision and every machine check are in `report.md`. The exit code is 0 when everything passed, 1 when something failed (what was measured is still written) and 2 when the run could not start.
+The folder (`--output`, default `~/.labagent/bench-results/PROFILE-TIME`) holds `report.md` (a page for a website), `result.json` (schema `labagent.host-bench/1`) and `raw/`, what each tool printed. The terminal shows a short table; the image digest, the model revision and every machine check are in `report.md`. The exit code is 0 when everything passed, 1 when something failed (what was measured is still written) and 2 when the run could not start.
 
 - **test id**: a hash of the steps. Two results with the same id ran the same test. The GPU count and driver are not in it: they are in the result.
 - Every number is the **median** of the repeats. **Spread** is the distance between the fastest and slowest repeat; above 5% the level is marked `warn`.

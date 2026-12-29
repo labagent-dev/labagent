@@ -17,9 +17,9 @@ for (const u of Object.values(DEV_USERS)) {
 const admin = devUserId(DEV_USERS.admin.email), student = DEV_USERS.student;
 // A class the student is in, running now. It uses the first lab that exists, so the SQL does nothing on a database with no labs yet.
 out.push(`INSERT OR IGNORE INTO cohorts (id, name, instructor_id, lab_slug, platform, starts_at, ends_at, budget_cap_cents, max_hours_per_session, status, created_at, description)
-  SELECT 'demo-class', 'Demo cohort', ${q(admin)}, 'rag-ide', 'local', ${q(day(-1))}, ${q(day(30))}, 5000, 4, 'scheduled', ${q(NOW)}, 'Made by npm run seed:users'
-  WHERE EXISTS (SELECT 1 FROM labs WHERE slug = 'rag-ide');`);
-out.push(`INSERT OR IGNORE INTO cohort_labs (cohort_id, lab_slug, platform, position) SELECT 'demo-class', 'rag-ide', 'local', 0 WHERE EXISTS (SELECT 1 FROM cohorts WHERE id = 'demo-class');`);
+  SELECT 'demo-class', 'Demo cohort', ${q(admin)}, 'web-ide', 'local', ${q(day(-1))}, ${q(day(30))}, 5000, 4, 'scheduled', ${q(NOW)}, 'Made by npm run seed:users'
+  WHERE EXISTS (SELECT 1 FROM labs WHERE slug = 'web-ide');`);
+out.push(`INSERT OR IGNORE INTO cohort_labs (cohort_id, lab_slug, platform, position) SELECT 'demo-class', 'web-ide', 'local', 0 WHERE EXISTS (SELECT 1 FROM cohorts WHERE id = 'demo-class');`);
 out.push(`INSERT OR IGNORE INTO enrollments (id, cohort_id, learner_email, learner_id, created_at)
   SELECT 'demo-enrollment', 'demo-class', ${q(student.email)}, ${q(devUserId(student.email))}, ${q(NOW)} WHERE EXISTS (SELECT 1 FROM cohorts WHERE id = 'demo-class');`);
 console.log(out.join('\n'));

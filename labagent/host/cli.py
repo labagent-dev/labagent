@@ -45,7 +45,7 @@ def add_parsers(sub) -> None:
     b.add_argument("--force", action="store_true", help="Go on when the machine check or a step fails")
     b.add_argument("--metrics", action="store_true", help="Also record temperature, power, clock and memory with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg")
     b.add_argument("--dry-run", action="store_true", help="Print every command and stop. Logs in nowhere")
-    b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ./labagent-bench/PROFILE-TIME)")
+    b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ~/.labagent/bench-results/PROFILE-TIME)")
     b.add_argument("--json", action="store_true", help="Print the result as JSON instead of the table")
     b.add_argument("--color", choices=("auto", "always", "never"), default="auto", help="Colour: auto = only on a terminal, never with NO_COLOR set")
     p = hv.add_parser("profiles", help="The built-in benchmark profiles. With a NAME: its YAML, to copy and change")
@@ -340,7 +340,7 @@ def run_bench(args, ssh=None, **clock) -> int:
             print(bench.plan(prof, args.metrics))
             return 0
         now = datetime.now(timezone.utc)
-        folder = Path(args.output or f"labagent-bench/{prof['name']}-{now:%Y%m%d-%H%M%S}")
+        folder = Path(args.output) if args.output else state_dir().parent / "bench-results" / f"{prof['name']}-{now:%Y%m%d-%H%M%S}"
         if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
             raise HostError(f"{folder} already exists and is not empty")
         price = args.price or _price(args.target)

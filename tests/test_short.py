@@ -72,6 +72,14 @@ def test_a_plain_audit_gives_the_machine_and_its_security_in_one_answer(m, monke
     assert doc["command"] == "audit" and doc["checks"] and doc["security"]
 
 
+def test_results_never_land_in_the_folder_you_are_in(m, monkeypatch, tmp_path):  # noqa: F811
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    audit(m, monkeypatch, "ubuntu@192.0.2.1", "--profile", "security")
+    assert not list(here.iterdir()) and list((tmp_path / "home" / "bench-results").glob("security-*/result.json"))
+
+
 def test_a_load_test_asks_first(m, monkeypatch, capsys):  # noqa: F811
     ran = []
     monkeypatch.setattr(host_cli, "run_bench", lambda args, ssh=None, **k: ran.append(args.profile) or 0)

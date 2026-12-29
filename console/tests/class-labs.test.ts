@@ -39,55 +39,55 @@ const WHEN = { startsAt: '2026-10-20T00:00:00Z', endsAt: '2026-10-30T00:00:00Z',
 
 beforeEach(async () => {
   await freshDb(); await seedBasics();
-  await syncLabs(JSON.stringify({ packs: [ide('rag-ide'), ide('db-ide'), gpu] }));
+  await syncLabs(JSON.stringify({ packs: [ide('web-ide'), ide('db-ide'), gpu] }));
   process.env.CREDENTIALS_PUBLIC_KEY = 'test-public-key'; process.env.GPU_SSH_KEY_ID = 'key-1'; delete process.env.GPU_MAX_HOURS; delete process.env.GPU_MAX_LIVE_PER_USER;
 });
 afterEach(() => { process.env = { ...env }; });
 
 describe('a class with several labs', () => {
   it('keeps every lab with its own platform, and the first one in the old columns', async () => {
-    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'rag-ide', platform: 'local' }, { lab: 'db-ide', platform: 'modal' }, { lab: GPU_LAB }], ...WHEN, learners: 'l@example.com' });
-    expect((await cohortLabs(c.id)).map(l => [l.slug, l.platform])).toEqual([['rag-ide', 'local'], ['db-ide', 'modal'], [GPU_LAB, 'shadeform']]);
-    expect(await queryFirst('SELECT lab_slug, platform FROM cohorts WHERE id = ?', [c.id])).toEqual({ lab_slug: 'rag-ide', platform: 'local' });
+    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'web-ide', platform: 'local' }, { lab: 'db-ide', platform: 'modal' }, { lab: GPU_LAB }], ...WHEN, learners: 'l@example.com' });
+    expect((await cohortLabs(c.id)).map(l => [l.slug, l.platform])).toEqual([['web-ide', 'local'], ['db-ide', 'modal'], [GPU_LAB, 'shadeform']]);
+    expect(await queryFirst('SELECT lab_slug, platform FROM cohorts WHERE id = ?', [c.id])).toEqual({ lab_slug: 'web-ide', platform: 'local' });
     const row = (await listCohorts(ins())).find(r => r.id === c.id)!;
     expect(row.labs.map(l => l.title)).toEqual(['IDE', 'Database IDE', 'GPU notebooks']);
     expect(row.lab_title).toBe('IDE, Database IDE, GPU notebooks');
   });
   it('still takes one lab in the old way, and finds the lab of a class that predates the list', async () => {
-    const c = await createCohort(ins(), { name: 'Old way', lab: 'rag-ide', platform: 'modal', ...WHEN, learners: '' });
-    expect((await cohortLabs(c.id)).map(l => [l.slug, l.platform])).toEqual([['rag-ide', 'modal']]);
-    expect((await cohortLabs('c1')).map(l => [l.slug, l.platform])).toEqual([['rag-ide', 'local']]);     // the seeded class has no cohort_labs rows
+    const c = await createCohort(ins(), { name: 'Old way', lab: 'web-ide', platform: 'modal', ...WHEN, learners: '' });
+    expect((await cohortLabs(c.id)).map(l => [l.slug, l.platform])).toEqual([['web-ide', 'modal']]);
+    expect((await cohortLabs('c1')).map(l => [l.slug, l.platform])).toEqual([['web-ide', 'local']]);     // the seeded class has no cohort_labs rows
   });
   it('refuses no lab, the same lab twice, too many labs and a platform the lab does not run on', async () => {
     const mk = (labs: { lab: string; platform?: string }[]) => createCohort(ins(), { name: 'x', labs, ...WHEN, learners: '' });
     expect(await code(mk([]))).toBe(400);
-    expect(await code(mk([{ lab: 'rag-ide' }, { lab: 'rag-ide' }]))).toBe(400);
-    expect(await code(mk([{ lab: 'rag-ide', platform: 'shadeform' }]))).toBe(400);
+    expect(await code(mk([{ lab: 'web-ide' }, { lab: 'web-ide' }]))).toBe(400);
+    expect(await code(mk([{ lab: 'web-ide', platform: 'shadeform' }]))).toBe(400);
     expect(await code(mk(Array.from({ length: 9 }, (_, i) => ({ lab: `lab-${i}` }))))).toBe(400);
   });
   it('lets a learner start each lab of the class, once each, on that lab\'s platform', async () => {
-    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'rag-ide', platform: 'local' }, { lab: 'db-ide', platform: 'modal' }], ...WHEN, learners: 'l@example.com' });
-    const a = await launchSelf(lrn(), { lab: 'rag-ide', cohortId: c.id }, deps());
+    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'web-ide', platform: 'local' }, { lab: 'db-ide', platform: 'modal' }], ...WHEN, learners: 'l@example.com' });
+    const a = await launchSelf(lrn(), { lab: 'web-ide', cohortId: c.id }, deps());
     const b = await launchSelf(lrn(), { lab: 'db-ide', cohortId: c.id }, deps());
     expect([a.platform, b.platform]).toEqual(['local', 'modal']);
     expect(await code(launchSelf(lrn(), { lab: 'db-ide', cohortId: c.id }, deps()))).toBe(409);          // the same lab twice
-    await syncLabs(JSON.stringify({ packs: [ide('rag-ide'), ide('db-ide'), gpu, { ...ide('other-ide'), title: 'Other' }] }));
+    await syncLabs(JSON.stringify({ packs: [ide('web-ide'), ide('db-ide'), gpu, { ...ide('other-ide'), title: 'Other' }] }));
     expect(await code(launchSelf(lrn(), { lab: 'other-ide', cohortId: c.id }, deps()))).toBe(400);       // not a lab of this class
   });
   it('starts every lab of the class for everybody, or just the one named, and never twice', async () => {
-    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'rag-ide', platform: 'local' }, { lab: 'db-ide', platform: 'modal' }, { lab: GPU_LAB }], ...WHEN, learners: 'l@example.com\nl2@example.com' });
+    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'web-ide', platform: 'local' }, { lab: 'db-ide', platform: 'modal' }, { lab: GPU_LAB }], ...WHEN, learners: 'l@example.com\nl2@example.com' });
     expect(await launchCohort(ins(), c.id, deps(), 'db-ide')).toEqual({ queued: 2, skipped: 0 });
-    expect(await launchCohort(ins(), c.id, deps())).toEqual({ queued: 2, skipped: 2 });                 // rag-ide is new, db-ide is already running; the GPU lab is skipped
+    expect(await launchCohort(ins(), c.id, deps())).toEqual({ queued: 2, skipped: 2 });                 // web-ide is new, db-ide is already running; the GPU lab is skipped
     const rows = await query<{ lab_slug: string }>("SELECT lab_slug FROM instances WHERE cohort_id = ? ORDER BY lab_slug", [c.id]);
-    expect(rows.map(r => r.lab_slug)).toEqual(['db-ide', 'db-ide', 'rag-ide', 'rag-ide']);
+    expect(rows.map(r => r.lab_slug)).toEqual(['db-ide', 'db-ide', 'web-ide', 'web-ide']);
     expect(await code(launchCohort(ins(), c.id, deps(), 'nope'))).toBe(400);
     expect(await code(launchCohort(ins('i2'), c.id, deps()))).toBe(404);
   });
   it('shows a section for each lab with that lab\'s learners', async () => {
-    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'rag-ide', platform: 'local' }, { lab: 'db-ide', platform: 'local' }], ...WHEN, learners: 'l@example.com\nl2@example.com' });
+    const c = await createCohort(ins(), { name: 'Fall', labs: [{ lab: 'web-ide', platform: 'local' }, { lab: 'db-ide', platform: 'local' }], ...WHEN, learners: 'l@example.com\nl2@example.com' });
     await launchCohort(ins(), c.id, deps(), 'db-ide');
     const d = await cohortDetail(ins(), c.id);
-    expect(d.sections.map(s => s.lab.slug)).toEqual(['rag-ide', 'db-ide']);
+    expect(d.sections.map(s => s.lab.slug)).toEqual(['web-ide', 'db-ide']);
     expect(d.sections[0].learners.every(l => l.instance === null)).toBe(true);
     expect(d.sections[1].learners.map(l => l.instance?.lab_slug)).toEqual(['db-ide', 'db-ide']);
     expect(d.learners).toBe(d.sections[0].learners);                                                      // the old fields are the first lab
@@ -100,7 +100,7 @@ describe('a GPU session started for a class', () => {
   const dec = (c: string) => decryptSecret(c, pem);
   const form = { card: 'h100', size: '1g.10gb', hours: 2, location: 'any' };
   const mkClass = (learners = 'l@example.com\nnew.person@example.com', extra: Partial<Parameters<typeof createCohort>[1]> = {}) =>
-    createCohort(ins(), { name: 'GPU class', labs: [{ lab: 'rag-ide', platform: 'local' }, { lab: GPU_LAB }], ...WHEN, learners, ...extra });
+    createCohort(ins(), { name: 'GPU class', labs: [{ lab: 'web-ide', platform: 'local' }, { lab: GPU_LAB }], ...WHEN, learners, ...extra });
 
   async function running(c: Cohort) {
     const kp = await crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
@@ -164,7 +164,7 @@ describe('a GPU session started for a class', () => {
     const c = await mkClass();
     expect(await code(launchGpu(ins('i2'), { ...form, classId: c.id }, deps()))).toBe(404);
     expect(await code(launchGpu(ins(), { ...form, classId: 'nope' }, deps()))).toBe(404);
-    const plain = await mkClass('l@example.com', { name: 'No GPU', labs: [{ lab: 'rag-ide', platform: 'local' }] });
+    const plain = await mkClass('l@example.com', { name: 'No GPU', labs: [{ lab: 'web-ide', platform: 'local' }] });
     expect(await code(launchGpu(ins(), { ...form, classId: plain.id }, deps()))).toBe(400);
     const empty = await mkClass('', { name: 'Empty' });
     expect(await code(launchGpu(ins(), { ...form, classId: empty.id }, deps()))).toBe(400);
@@ -182,7 +182,7 @@ describe('a GPU session started for a class', () => {
   });
   it('is offered only for classes that can take it now', async () => {
     const c = await mkClass();
-    await mkClass('l@example.com', { name: 'No GPU', labs: [{ lab: 'rag-ide', platform: 'local' }] });
+    await mkClass('l@example.com', { name: 'No GPU', labs: [{ lab: 'web-ide', platform: 'local' }] });
     await mkClass('', { name: 'Empty' });
     expect(await listGpuClasses(ins(), deps())).toEqual([{ id: c.id, name: 'GPU class', learners: 2, maxHours: 4 }]);
     expect(await listGpuClasses(ins('i2'), deps())).toEqual([]);
@@ -195,7 +195,7 @@ describe('a GPU session started for a class', () => {
 describe('a GPU session started without a class, given to one afterwards', () => {
   const form = { card: 'h100', size: '1g.10gb', hours: 2, location: 'any' };
   const mkClass = (learners = 'l@example.com\nnew.person@example.com', extra: Partial<Parameters<typeof createCohort>[1]> = {}) =>
-    createCohort(ins(), { name: 'GPU class', labs: [{ lab: 'rag-ide', platform: 'local' }, { lab: GPU_LAB }], ...WHEN, learners, ...extra });
+    createCohort(ins(), { name: 'GPU class', labs: [{ lab: 'web-ide', platform: 'local' }, { lab: GPU_LAB }], ...WHEN, learners, ...extra });
 
   /** A session with `slots` logins that belong to nobody, the way a session started with "No class" ends up. */
   async function loose(slots: number, finish = true) {
@@ -235,7 +235,7 @@ describe('a GPU session started without a class, given to one afterwards', () =>
     expect(await code(shareGpuWithClass(lrn(), inst.id, c.id, deps()))).toBe(404);
     const big = await mkClass('a@example.com\nb@example.com\nc@example.com\nd@example.com');
     expect(await code(shareGpuWithClass(ins(), inst.id, big.id, deps()))).toBe(400);                    // 4 learners, 3 logins
-    const plain = await createCohort(ins(), { name: 'No GPU', lab: 'rag-ide', platform: 'local', ...WHEN, learners: 'l@example.com' });
+    const plain = await createCohort(ins(), { name: 'No GPU', lab: 'web-ide', platform: 'local', ...WHEN, learners: 'l@example.com' });
     expect(await code(shareGpuWithClass(ins(), inst.id, plain.id, deps()))).toBe(400);                  // the class has no GPU lab
     const slow = await createCohort(ins(), { name: 'Short', labs: [{ lab: GPU_LAB }], ...WHEN, maxHours: 1, learners: 'l@example.com' });
     expect(await code(shareGpuWithClass(ins(), inst.id, slow.id, deps()))).toBe(400);                   // the session is 2 hours, the class allows 1

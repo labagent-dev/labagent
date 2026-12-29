@@ -259,7 +259,7 @@ describe('the result of a GPU launch', () => {
   });
 
   it('does not touch the price of a lab that reports none', async () => {
-    await execute("INSERT INTO instances (id, owner_id, lab_slug, labagent_name, platform, status, hours, cost_estimate_cents, created_at, updated_at) VALUES ('x1','l1','rag-ide','lab-x1','local','launching',4,77,?,?)", [NOW, NOW]);
+    await execute("INSERT INTO instances (id, owner_id, lab_slug, labagent_name, platform, status, hours, cost_estimate_cents, created_at, updated_at) VALUES ('x1','l1','web-ide','lab-x1','local','launching',4,77,?,?)", [NOW, NOW]);
     await execute("INSERT INTO jobs (id, type, input, status, runner, instance_id, created_by, created_at, updated_at) VALUES ('j1','launch','{}','running','local','x1','l1',?,?)", [NOW, NOW]);
     await applyResult('j1', { command: 'launch', status: 'ok', summary: { outputs: {} } });
     expect(await getInstance('x1')).toMatchObject({ cost_estimate_cents: 77, hourly_cents: null });
@@ -335,7 +335,7 @@ describe('notebook links', () => {
     expect(await code(revealGpuLinks(ins(), 'nope', dec))).toBe(404);
   });
   it('does not work on a lab that is not a GPU session', async () => {
-    await execute("INSERT INTO instances (id, owner_id, lab_slug, labagent_name, platform, status, hours, created_at, updated_at) VALUES ('x1','i1','rag-ide','lab-x1','local','running',4,?,?)", [NOW, NOW]);
+    await execute("INSERT INTO instances (id, owner_id, lab_slug, labagent_name, platform, status, hours, created_at, updated_at) VALUES ('x1','i1','web-ide','lab-x1','local','running',4,?,?)", [NOW, NOW]);
     expect(await code(revealGpuLinks(ins(), 'x1', async () => 'x'))).toBe(404);
   });
 });

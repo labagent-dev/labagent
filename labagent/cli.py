@@ -30,7 +30,6 @@ REPLACED = {
     "launch": "labagent create NAME ...", "destroy": "labagent delete NAME", "status": "labagent list",
     "packs": "labagent instance kinds", "compute": "labagent offers",
     "run": "labagent create --job FILE (or delete --job FILE)", "commands": "labagent --help",
-    "rag": None, "dataset": None, "bootstrap-path": None, "ask": None,
 }
 
 
@@ -524,8 +523,7 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in REPLACED:
         new = REPLACED[argv[0]]
-        print(f"error: `labagent {argv[0]}` was removed. " + (f"Use: {new}" if new else "labagent now manages GPU instances only: see labagent --help"),
-              file=sys.stderr)
+        print(f"error: `labagent {argv[0]}` was removed. Use: {new}", file=sys.stderr)
         return 2
     if argv[:1] == ["audit"]:
         from .host import cli as host_cli
