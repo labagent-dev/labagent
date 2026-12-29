@@ -30,12 +30,15 @@ def deleted(api):
 
 # ---- the key is checked before anything is rented ----------------------------------------------------------------------
 
-def test_a_launch_without_ssh_key_id_is_refused_before_anything_is_rented(home):
+def test_when_no_key_can_be_made_nothing_is_rented(home):
     api = FakeShadeform()
     p = launch_params()
     p.pop("ssh_key_id")
-    env = run("create", api, params=p)
-    assert env.status == "failed" and "no SSH key to log in with" in env.error and "ssh-key add --cloud all" in env.error
+
+    def broken(path, comment):
+        raise ComputeError("the `ssh-keygen` command is not installed on this machine")
+    env = run("create", api, params=p, ensure_key=broken)
+    assert env.status == "failed" and "ssh-keygen" in env.error
     assert api.creates() == []
 
 

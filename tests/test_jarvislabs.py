@@ -178,5 +178,5 @@ def test_the_next_step_hint_skips_containers_it_cannot_launch():
     offers = prov().offers(OfferQuery())                    # the cheapest row is a container
     text = offers_text("jarvislabs", offers, len(offers), False)
     hint = text.split("Next,")[1]
-    assert "--gpu H100" in hint and "region=IN2" in hint and "os=" not in hint and "ssh_key_id=<id>" in hint
+    assert "--gpu H100" in hint and "region=IN2" in hint and "os=<image>" not in hint and "ssh_key_id" not in hint
     assert JarvislabsProvider.launch_containers is False and providers.Provider.launch_containers is True

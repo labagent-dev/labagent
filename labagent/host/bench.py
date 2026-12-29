@@ -1,0 +1,789 @@
+"""`labagent host bench`: run a profile's steps on a GPU machine over ssh. Every step is a plain shell script, so --dry-run can show it.
+
+The machine is checked first and again at the end. One vLLM container is started, measured from inside and removed. The image and the model
+stay in Docker's storage, so a second run starts faster.
+"""
+from __future__ import annotations
+
+import json
+import re
+import statistics
+import time
+from pathlib import Path
+from shlex import quote
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from . import check, metrics, security
+from .profile import CLIENTS
+
+BOX = "labagent-bench"
+AIPERF_BOX = "labagent-aiperf"
+DIAG_TIME = {1: "seconds", 2: "up to 10 minutes", 3: "10 to 35 minutes", 4: "45 minutes to over 2 hours"}   # NVIDIA's times for 4 and 8 GPUs
+SIZES = {"diag": 3}              # GB to download, for the message: 2.7 for DCGM, and about 10 for vLLM
+BURN_DROP_PCT = 10.0            # labagent's own limits, not NVIDIA's: some loss is normal as a cold GPU warms up
+BURN_LOAD_PCT = 75.0            # of the power limit. NVIDIA's own power test asks for the same share
+BURN_UNEVEN_PCT = 5.0           # GPUs of one model in one machine
+THROTTLE = {0x08: "hardware slowdown", 0x20: "software thermal limit", 0x40: "hardware thermal limit", 0x80: "power brake"}   # NVML's reason bits
+LINK_PCT = 50.0                 # of what the PCIe link can carry. A healthy one reaches about 80
+SYSTEM_UNEVEN_PCT = 10.0        # a short test, so more room than in the burn
+VLLM_GB = 35                    # the unpacked vLLM image, when it still has to come
+SPREAD_PCT = 5.0                # repeats further apart than this are reported as unsteady
+METRICS = {"output_tok_s": "output_throughput", "total_tok_s": "total_token_throughput", "requests_s": "request_throughput",
+           "ttft_ms_p50": "p50_ttft_ms", "ttft_ms_p95": "p95_ttft_ms", "ttft_ms_p99": "p99_ttft_ms",
+           "tpot_ms_p50": "p50_tpot_ms", "tpot_ms_p95": "p95_tpot_ms", "e2e_ms_p50": "p50_e2el_ms", "e2e_ms_p95": "p95_e2el_ms"}
+HEALTH = "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+
+
+class BenchError(ValueError):
+    """A step could not do its work, and why. The steps after it do not run."""
+
+
+class DoesNotFit(BenchError):
+    """This model needs a bigger machine. The others go on."""
+
+
+# ---- the scripts -----------------------------------------------------------------------------------------------------------------------
+
+def _flags(args: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    for k, v in args.items():
+        if v is False or v is None:
+            continue
+        out.append(f"--{k}")
+        if v is not True:
+            out += [str(x) for x in v] if isinstance(v, list) else [json.dumps(v) if isinstance(v, dict) else str(v)]
+    return out
+
+
+def diag_start_script(step: Dict[str, Any], docker: str) -> str:
+    """DCGM from NVIDIA's own image, so nothing is installed on the machine and every machine gets the same version. The test itself runs
+    detached (level 4 can take hours) and leaves its exit code in a file when it is done."""
+    test = f"dcgmi diag -r {step['level']} -j >/tmp/diag.json 2>/tmp/diag.err; echo $? >/tmp/diag.rc"
+    return f"""set -e
+{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host {quote(step['image'])} -n -b 127.0.0.1 --log-level NONE -f - >/dev/null
+n=0
+until {docker} exec {BOX} dcgmi discovery -l >/dev/null 2>&1; do
+  n=$((n+1)); if [ $n -ge 30 ]; then {docker} logs --tail 20 {BOX} >&2; exit 1; fi; sleep 2
+done
+{docker} exec -d {BOX} sh -c {quote(test)}
+"""
+
+
+def diag_state_script(docker: str) -> str:
+    return f"""if [ "$({docker} inspect -f '{{{{.State.Running}}}}' {BOX} 2>/dev/null)" != true ]; then echo stopped
+elif {docker} exec {BOX} test -s /tmp/diag.rc; then echo done; else echo true; fi
+"""
+
+
+def diag_result_script(docker: str) -> str:
+    return f"""echo "@@ rc $({docker} exec {BOX} cat /tmp/diag.rc)"
+{docker} exec {BOX} cat /tmp/diag.json; echo; echo '@@ err'; {docker} exec {BOX} tail -c 4000 /tmp/diag.err
+"""
+
+
+def prepare_script(step: Dict[str, Any], docker: str) -> str:
+    """Pull the image, say how much room there is where Docker keeps its files, and clear a container an earlier run left behind."""
+    where = quote(step["cache"]) if step.get("cache", "").startswith("/") else f'"$({docker} info -f \'{{{{.DockerRootDir}}}}\')"'
+    sudo = docker[:-len("docker")]
+    return f"""set -e
+old=$({docker} ps -aq --filter label=labagent=bench)
+if [ -n "$old" ]; then {docker} rm -f $old >/dev/null; fi
+d={where}
+while ! {sudo}test -d "$d"; do d=$(dirname "$d"); done
+echo "free_kb=$({sudo}df -Pk "$d" | awk 'NR==2 {{print $4}}')"
+if {docker} image inspect {quote(step['image'])} >/dev/null 2>&1; then echo cached=yes; else echo cached=no; fi
+"""
+
+
+def pull_script(step: Dict[str, Any], docker: str) -> str:
+    return f"""set -e
+{docker} image inspect {quote(step['image'])} >/dev/null 2>&1 || {docker} pull -q {quote(step['image'])} </dev/null >&2
+{docker} image inspect -f '{{{{join .RepoDigests " "}}}}' {quote(step['image'])}
+"""
+
+
+def serve_script(step: Dict[str, Any], docker: str, gpus: int, token: bool = False) -> str:
+    device = "all" if step["gpus"] == "all" else '"device=' + ",".join(map(str, range(gpus))) + '"'
+    serve = ["serve", step["model"], "--host", "127.0.0.1", "--port", "8000", "--tensor-parallel-size", str(gpus), "--seed", str(step["seed"]),
+             "--no-enable-prefix-caching"]                      # repeats send the same prompts: a cache would make every repeat but the first look fast
+    if step["revision"]:
+        serve += ["--revision", step["revision"]]
+    # The token goes in through a pipe, never on a command line.
+    pre, env = ('printf \'HF_TOKEN=%s\\n\' "$HF_TOKEN" | ', " --env-file /dev/stdin") if token else ("", "")
+    return (f"{pre}{docker} run -d --name {BOX} --label labagent=bench --gpus {quote(device)} --ipc=host{env} -e HF_HOME=/hf -v {quote(step['cache'])}:/hf "
+            f"--entrypoint vllm {quote(step['image'])} {' '.join(quote(a) for a in serve + _flags(step['args']))}\n")
+
+
+def ready_script(docker: str) -> str:
+    return f"""if [ "$({docker} inspect -f '{{{{.State.Running}}}}' {BOX} 2>/dev/null)" != true ]; then echo stopped; {docker} logs --tail 40 {BOX} 2>&1; exit 0; fi
+if {docker} exec {BOX} python3 -c {quote(HEALTH)} >/dev/null 2>&1; then echo ready; else echo waiting; fi
+"""
+
+
+def versions_script(step: Dict[str, Any], docker: str) -> str:
+    folder = "/hf/hub/models--" + step["model"].replace("/", "--")
+    return f"""echo "vllm=$({docker} exec {BOX} python3 -c 'import importlib.metadata as m; print(m.version("vllm"))' 2>/dev/null)"
+echo "snapshots=$({docker} exec {BOX} ls {quote(folder + '/snapshots')} 2>/dev/null | tr '\\n' ' ')"
+echo "main=$({docker} exec {BOX} cat {quote(folder + '/refs/main')} 2>/dev/null)"
+"""
+
+
+def requests_for(step: Dict[str, Any], users: int) -> int:
+    return max(step["min_requests"], users * step["requests_per_user"])
+
+
+def _measured(before: str, command: str, result: str) -> str:
+    """Run a load generator while nvidia-smi samples power and heat, then print its result file and the samples."""
+    return f"""t=$(mktemp); trap 'kill $p 2>/dev/null; rm -f "$t"' EXIT
+{before}
+nvidia-smi --query-gpu=index,power.draw,temperature.gpu,utilization.gpu,memory.used --format=csv,noheader,nounits -l 1 >"$t" 2>/dev/null </dev/null & p=$!
+{command}
+rc=$?
+kill $p 2>/dev/null
+[ $rc = 0 ] || exit $rc
+echo '@@ result'; {result}; echo
+echo '@@ gpu'; cat "$t"
+"""
+
+
+def aiperf_script(step: Dict[str, Any], docker: str, work: Dict[str, Any], users: int, revision: str) -> str:
+    """The same load from NVIDIA's AIPerf. It has its own container (it needs an older Python than the vLLM image has), inside the server's network, so
+    no port is opened. Its prompts are other text than vLLM's, of the same length."""
+    folder = f"/hf/hub/models--{step['model'].replace('/', '--')}/snapshots/{revision}"
+    pinned = bool(re.fullmatch(r"[0-9a-f]{40}", revision))
+    cmd = ["aiperf", "profile", "--model", step["model"], "--url", "http://127.0.0.1:8000", "--endpoint-type", "completions", "--streaming", "--use-server-token-count",
+           "--tokenizer", folder if pinned else step["model"], "--isl", str(work["input_tokens"]), "--isl-stddev", "0", "--osl", str(work["output_tokens"]), "--osl-stddev", "0",
+           "--extra-inputs", "ignore_eos:true", "temperature:0", "--concurrency", str(users), "--request-count", str(requests_for(step, users)),
+           *(["--warmup-request-count", str(step["warmups"])] if step["warmups"] else []), "--random-seed", str(step["seed"]),
+           "--no-gpu-telemetry", "--no-server-metrics", "--export-level", "summary", "--ui", "none", "--artifact-dir", "/tmp/aiperf"]
+    run = (f"{docker} run --name {AIPERF_BOX} --label labagent=bench --network container:{BOX} -v {quote(step['cache'])}:/hf:ro -e HOME=/tmp"
+           f"{' -e HF_HUB_OFFLINE=1' if pinned else ''} --entrypoint aiperf {quote(step['aiperf_image'])} {' '.join(quote(a) for a in cmd[1:])} </dev/null >&2")
+    gone = f"{docker} rm -f {AIPERF_BOX} >/dev/null 2>&1"
+    return _measured(gone, run, f"{docker} cp {AIPERF_BOX}:/tmp/aiperf/profile_export_aiperf.json - | tar -xO; {gone}")
+
+
+def load_script(step: Dict[str, Any], docker: str, work: Dict[str, Any], users: int) -> str:
+    cmd = ["vllm", "bench", "serve", "--host", "127.0.0.1", "--port", "8000", "--model", step["model"], "--dataset-name", "random",
+           "--random-input-len", str(work["input_tokens"]), "--random-output-len", str(work["output_tokens"]), "--ignore-eos", "--temperature", "0",
+           "--num-prompts", str(requests_for(step, users)), "--max-concurrency", str(users), "--num-warmups", str(step["warmups"]), "--seed", str(step["seed"]),
+           "--percentile-metrics", "ttft,tpot,itl,e2el", "--metric-percentiles", "50,95,99", "--disable-tqdm",
+           "--save-result", "--result-dir", "/tmp", "--result-filename", "labagent.json"]
+    if re.fullmatch(r"[0-9a-f]{40}", step["revision"]):         # a branch name has no folder of its own. The client loads the tokenizer itself: from the snapshot the server already fetched
+        cmd += ["--tokenizer", f"/hf/hub/models--{step['model'].replace('/', '--')}/snapshots/{step['revision']}"]
+    return _measured(f"{docker} exec {BOX} rm -f /tmp/labagent.json", f"{docker} exec {BOX} {' '.join(quote(a) for a in cmd)} </dev/null >&2", f"{docker} exec {BOX} cat /tmp/labagent.json")
+
+
+def burn_script(step: Dict[str, Any], docker: str) -> str:
+    """Detached, so a dropped connection does not end it. It stops by itself when the time is up."""
+    code = Path(__file__).with_name("burn_gpu.py").read_text(encoding="utf-8")
+    return (f"{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host -e BURN_MINUTES={step['minutes']} -e BURN_MEMORY={step['memory']} "
+            f"--entrypoint python3 {quote(step['image'])} -c {quote(code)}\n")
+
+
+def system_script(step: Dict[str, Any], docker: str) -> str:
+    """Detached like the burn. The disk test writes where the models are kept, because that is the disk that matters."""
+    code = Path(__file__).with_name("system_test.py").read_text(encoding="utf-8")
+    return (f"{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host -v {quote(step['cache'])}:/hf -e SYSTEM_SECONDS={step['seconds']} "
+            f"-e SYSTEM_DISK_GB={step['disk_gb']} -e SYSTEM_SKIP={'' if step['network'] else 'network'} --entrypoint python3 {quote(step['image'])} -c {quote(code)}\n")
+
+
+def burn_state_script(docker: str) -> str:
+    return f"{docker} inspect -f '{{{{.State.Running}}}}' {BOX}\n"
+
+
+def cleanup_script(docker: str) -> str:
+    return f"{docker} rm -f {BOX} >/dev/null 2>&1\n{docker} rm -f {AIPERF_BOX} >/dev/null 2>&1; true\n"
+
+
+# ---- reading what they print ------------------------------------------------------------------------------------------------------------
+
+def _tail(text: str, n: int = 12) -> str:
+    return "\n".join([l for l in text.splitlines() if l.strip()][-n:])[-2000:]
+
+
+def _kv(text: str) -> Dict[str, str]:
+    return dict(l.split("=", 1) for l in text.splitlines() if "=" in l)     # type: ignore[misc]
+
+
+# What DCGM measured on the way to its pass or fail. It writes these as sentences, one GPU at a time.
+DIAG_NUMBERS = [("power_w_average", r"average power usage: ([\d.]+) W"), ("power_w_max", r"max power: ([\d.]+) W"), ("to_gpu_gb_s", r"Host to GPU bandwidth:\s*([\d.]+) GB/s"),
+                ("from_gpu_gb_s", r"GPU to Host bandwidth:\s*([\d.]+) GB/s"), ("both_ways_gb_s", r"bidirectional bandwidth:\s*([\d.]+) GB/s")]
+
+
+def read_diag(rc: int, out: str) -> Dict[str, Any]:
+    """Each test's result. A test that DCGM skipped is named, because it did not check anything. DCGM names its top-level key differently
+    between versions, so look for the test list wherever it is."""
+    try:
+        doc = json.loads(out[out.index("{"):out.rindex("}") + 1])
+    except ValueError:
+        return {"status": "fail", "summary": f"DCGM gave no readable result (exit code {rc})", "tests": {}, "messages": []}
+    tests: Dict[str, str] = {}
+    said: List[str] = []
+    measured: Dict[int, Dict[str, Any]] = {}
+
+    def walk(x: Any) -> None:
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            if isinstance(x.get("name"), str) and isinstance(x.get("results"), list):
+                found = [str(r.get("status", "")).lower() for r in x["results"] if isinstance(r, dict)]
+                if isinstance(x.get("test_summary"), dict):
+                    found.append(str(x["test_summary"].get("status", "")).lower())
+                for r in x["results"]:
+                    if isinstance(r, dict) and isinstance(r.get("entity_id"), int) and isinstance(r.get("info"), list):
+                        text = "\n".join(map(str, r["info"]))
+                        got = {k: float(m.group(1)) for k, m in ((k, re.search(p, text)) for k, p in DIAG_NUMBERS) if m}
+                        if got:
+                            measured.setdefault(r["entity_id"], {"gpu": r["entity_id"]}).update(got)
+                    said.extend(f"{x['name']}: {w['warning']}" for w in (r.get("warnings") or [] if isinstance(r, dict) else []) if isinstance(w, dict) and w.get("warning"))
+                tests[x["name"]] = next((s for s in ("fail", "warn", "pass", "skip") if s in found), "unknown")
+            else:
+                for y in x.values():
+                    walk(y)
+    walk(doc)
+    by = {s: [n for n, v in tests.items() if v == s] for s in ("fail", "warn", "pass", "skip")}
+    if by["fail"]:
+        status, text = "fail", f"failed: {', '.join(by['fail'])}"
+    elif rc != 0 or not by["pass"]:
+        status, text = "fail", f"no test passed or DCGM stopped early (exit code {rc})"
+    else:
+        status, text = ("warn" if by["warn"] else "ok"), f"{len(by['pass'])} test{'s' if len(by['pass']) != 1 else ''} passed" + (f", warnings: {', '.join(by['warn'])}" if by["warn"] else "")
+    return {"status": status, "summary": text + (f". Not run on this GPU: {', '.join(by['skip'])}" if by["skip"] else ""), "tests": tests, "measured": [measured[g] for g in sorted(measured)], "messages": said[:20]}
+
+
+def read_system(out: str) -> Dict[str, Any]:
+    """Numbers, not grades: only a GPU that does not work is a failure. A test that could not run, a slow PCIe link and uneven GPUs are warnings."""
+    tests: Dict[str, Any] = {}
+    gpus: List[Dict[str, Any]] = []
+    errors, notes, done = [], [], False
+    for line in out.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        done = done or bool(d.get("done"))
+        name = d.pop("test", None)
+        if not name:
+            continue
+        if d.get("error"):
+            (errors if name in ("gpu", "links") else notes).append(f"{name} test did not run: {d['error']}")
+        elif name == "gpu":
+            gpus.append(d)
+            if d.get("pcie_max_gb_s") and min(d["to_gpu_gb_s"], d["from_gpu_gb_s"]) < d["pcie_max_gb_s"] * LINK_PCT / 100:
+                notes.append(f"slow link to GPU {d['gpu']}: {min(d['to_gpu_gb_s'], d['from_gpu_gb_s'])} GB/s, and {d['pcie']} can carry {d['pcie_max_gb_s']}")
+        else:
+            tests[name] = d
+            notes += [f"not measured: {x}" for x in d.get("not_measured", [])]
+    if not gpus and not errors:
+        errors.append("no GPU was measured")
+    if not done:
+        errors.append("the test ended early")
+    speed = [g["tflops_bf16"] for g in gpus]
+    if len(speed) > 1 and (max(speed) - min(speed)) / (max(speed) or 1) * 100 > SYSTEM_UNEVEN_PCT:
+        notes.append(f"uneven GPUs: {min(speed)} to {max(speed)} TFLOPS")
+    return {"status": "fail" if errors else "warn" if notes else "ok", "summary": ". ".join(errors + notes) or "every test ran", "tests": tests, "gpus": gpus}
+
+
+def _timeline(per: Dict[int, Dict[str, List[Any]]], points: int = 8) -> List[Dict[str, Any]]:
+    """How heat, power, clock and speed moved: the hottest GPU, and the mean of the others' values, in equal parts of the test."""
+    seen = [s for g in per.values() for s in g["seen"] if s.get("t") is not None]
+    if not seen:
+        return []
+    end, out = max(s["t"] for s in seen) + 0.001, []
+    for k in range(points):
+        inside = lambda x: end * k / points <= x["t"] < end * (k + 1) / points      # noqa: E731,B023
+        now, work = [s for s in seen if inside(s)], [w["tflops"] for g in per.values() for w in g["work"] if w["tflops"] and inside(w)]
+        if now:
+            out.append({"minute": round(end * (k + 1) / points / 60, 1), "temperature_c": max(s["celsius"] for s in now), "power_w": round(statistics.mean(s["watts"] for s in now)),
+                        "clock_mhz": round(statistics.mean(s["mhz"] for s in now)), "tflops": round(statistics.mean(work), 1) if work else None})
+    return out
+
+
+def read_burn(out: str, minutes: int) -> Dict[str, Any]:
+    """Wrong results, a lost GPU or an early end are failures. Heat limits, slowing down and uneven GPUs are warnings."""
+    per: Dict[int, Dict[str, List[Any]]] = {}
+    errors, done = [], False
+    for line in out.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        done = done or bool(d.get("done"))
+        if d.get("error"):
+            errors.append((f"GPU {d['gpu']}: " if "gpu" in d else "") + str(d["error"]))
+        elif "gpu" in d:
+            g = per.setdefault(d["gpu"], {"work": [], "seen": [], "sent": []})
+            if "products" in d:
+                g["work"].append(d)
+            elif "watts" in d:
+                g["seen"].append(d)
+            elif "bad_copies" in d:
+                g["sent"].append(d)
+    rows, notes = [], []
+    for i, g in sorted(per.items()):
+        speed = [w["tflops"] for w in g["work"] if w["tflops"]]
+        part = max(1, len(speed) // 10)
+        row: Dict[str, Any] = {"gpu": i, "tflops": round(statistics.median(speed), 1) if speed else None,
+                               "drop_pct": round((1 - statistics.median(speed[-part:]) / statistics.median(speed[:part])) * 100, 1) if len(speed) > 1 else None,
+                               "wrong_results": sum(w["bad_products"] for w in g["work"]), "wrong_memory_blocks": sum(w["bad_memory_blocks"] for w in g["work"])}
+        if g["seen"]:
+            row.update(power_w=round(statistics.median(s["watts"] for s in g["seen"])), temperature_c_max=max(s["celsius"] for s in g["seen"]),
+                       clock_mhz=round(statistics.median(s["mhz"] for s in g["seen"])),
+                       temperature_c_start=g["seen"][0]["celsius"], temperature_c_end=round(statistics.median(s["celsius"] for s in g["seen"][-max(1, len(g["seen"]) // 10):])),
+                       memory_temperature_c_max=max((s["memory_celsius"] for s in g["seen"] if s.get("memory_celsius")), default=None),
+                       power_limit_w=max((s["limit_watts"] for s in g["seen"] if s.get("limit_watts")), default=None),
+                       slowed_by=[name for bit, name in THROTTLE.items() if any(s["reasons"] & bit for s in g["seen"])])
+            row["power_pct"] = round(row["power_w"] / row["power_limit_w"] * 100) if row["power_limit_w"] else None
+            if row["power_pct"] is not None and row["power_pct"] < BURN_LOAD_PCT:
+                notes.append(f"GPU {i} used only {row['power_pct']}% of its power limit, so this was not a full load")
+        if g["sent"]:
+            rates = [x["copy_gb_s"] for x in g["sent"] if x["copy_gb_s"]]
+            row.update(sent_to=g["sent"][0]["to"], sent_gb_s=round(statistics.median(rates), 1) if rates else None, wrong_copies=sum(x["bad_copies"] for x in g["sent"]))
+            if row["wrong_copies"]:
+                errors.append(f"data sent from GPU {i} to GPU {row['sent_to']} arrived wrong")
+        rows.append(row)
+        if row["wrong_results"] or row["wrong_memory_blocks"]:
+            errors.append(f"GPU {i} computed {row['wrong_results']} wrong results and lost {row['wrong_memory_blocks']} memory blocks")
+        if row.get("slowed_by"):
+            notes.append(f"GPU {i} was slowed by: {', '.join(row['slowed_by'])}")
+        if (row["drop_pct"] or 0) > BURN_DROP_PCT:
+            notes.append(f"GPU {i} lost {row['drop_pct']}% speed during the test")
+    speeds = [r["tflops"] for r in rows if r["tflops"] is not None]
+    if len(speeds) > 1 and max(speeds) and (max(speeds) - min(speeds)) / max(speeds) * 100 > BURN_UNEVEN_PCT:
+        notes.append(f"uneven GPUs: {min(speeds)} to {max(speeds)} TFLOPS")
+    if not errors and not (done and speeds):
+        errors.append("the burn test ended early")
+    text = ". ".join(errors or notes) or f"{minutes} minutes of matrix math on every GPU, no wrong results"
+    return {"status": "fail" if errors else "warn" if notes else "ok", "summary": text, "gpus": rows, "timeline": _timeline(per)}
+
+
+def read_gpu(text: str) -> Optional[Dict[str, Any]]:
+    """Power and heat while the GPUs were busy: the benchmark client needs some seconds to start, and those would lower the average."""
+    power: Dict[str, List[float]] = {}
+    temp, mem = [], []
+    for line in text.splitlines():
+        w = [x.strip() for x in line.split(",")]
+        try:
+            i, watts, deg, util, used = w[0], float(w[1]), float(w[2]), float(w[3]), float(w[4])
+        except (IndexError, ValueError):
+            continue
+        temp.append(deg)
+        mem.append(used)
+        if util > 0:
+            power.setdefault(i, []).append(watts)
+    if not power:
+        return None
+    return {"power_w_mean_all_gpus": round(sum(statistics.mean(v) for v in power.values()), 1), "temperature_c_max": max(temp), "memory_used_mib_max": max(mem)}
+
+
+def read_load(out: str) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    m = re.search(r"^@@ result\n(.*?)\n@@ gpu\n?(.*)\Z", out, re.S | re.M)
+    if not m:
+        raise BenchError("the benchmark was cut short on the machine")
+    try:
+        raw = json.loads(m.group(1))
+    except ValueError:
+        raise BenchError("the benchmark's result file is not readable")
+    return raw, read_gpu(m.group(2))
+
+
+def read_aiperf(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """AIPerf's result under the names `vllm bench serve` uses. Its inter-token latency is the mean per request without the first token: vLLM's TPOT."""
+    get = lambda name, stat="avg": (raw.get(name) or {}).get(stat)      # noqa: E731
+    if raw.get("was_cancelled") or raw.get("is_complete") is False:
+        raise BenchError("AIPerf did not finish its run")
+    # completed_request_count includes the failed ones, request_count does not.
+    out = {"completed": int(get("request_count") or 0), "failed": int(get("error_request_count") or 0),
+           "output_throughput": get("output_token_throughput"), "total_token_throughput": get("total_token_throughput"), "request_throughput": get("request_throughput")}
+    for ours, name, stats in (("ttft", "time_to_first_token", ("p50", "p95", "p99")), ("tpot", "inter_token_latency", ("p50", "p95")), ("e2el", "request_latency", ("p50", "p95"))):
+        out.update({f"{p}_{ours}_ms": get(name, p) for p in stats})
+    return out
+
+
+def summarize(work: Dict[str, Any], users: int, requests: int, runs: List[Dict[str, Any]], gpu: List[Optional[Dict[str, Any]]], price: Optional[float]) -> Dict[str, Any]:
+    """The median of the repeats, how far apart they were, and what a million output tokens cost."""
+    row: Dict[str, Any] = {"workload": work["name"], "input_tokens": work["input_tokens"], "output_tokens": work["output_tokens"], "concurrency": users,
+                           "requests": requests, "repeats": len(runs)}
+    row["failed_requests"] = sum(max(int(r.get("failed") or 0), requests - int(r.get("completed") or 0)) for r in runs)
+    for name, key in METRICS.items():
+        got = [float(r[key]) for r in runs if isinstance(r.get(key), (int, float))]
+        row[name] = round(statistics.median(got), 2) if len(got) == len(runs) else None
+    speed = [float(r.get("output_throughput") or 0) for r in runs]
+    mid = statistics.median(speed)
+    row["spread_pct"] = round((max(speed) - min(speed)) / mid * 100, 1) if len(runs) > 1 and mid else None
+    seen = [g for g in gpu if g]
+    if seen:
+        row["power_w"] = round(statistics.median(g["power_w_mean_all_gpus"] for g in seen), 1)
+        row["temperature_c_max"] = max(g["temperature_c_max"] for g in seen)
+    row["usd_per_million_output_tokens"] = round(price / (mid * 3600) * 1e6, 3) if price and mid else None
+    row["status"] = "fail" if row["failed_requests"] or not mid else "warn" if (row["spread_pct"] or 0) > SPREAD_PCT else "ok"
+    return row
+
+
+# ---- running them -----------------------------------------------------------------------------------------------------------------------
+
+class Bench:
+    """`run(script, timeout) -> (rc, out, err)` runs a bash script on the machine. Everything outside goes through it, `sleep` and `clock`."""
+
+    def __init__(self, profile: Dict[str, Any], run: Callable[[str, int], Tuple[int, str, str]], log: Callable[[str], None], price: Optional[float] = None,
+                 force: bool = False, token: str = "", sleep=time.sleep, clock=time.monotonic,
+                 minimums: Callable[[], Optional[Dict[str, Any]]] = lambda: None, my_keys: Tuple[str, ...] = (), watch: Optional[Callable[[], None]] = None):
+        self.watch, self.recording, self.times = watch, None, []      # type: ignore[assignment]  # watch: called when Grafana is up. None: no metrics
+        self.minimums, self.my_keys = minimums, my_keys
+        self.findings, self.table = None, None                  # type: ignore[assignment]  # private: never part of what play() returns
+        self.profile, self._run, self.log, self.price, self.force, self.token = profile, run, log, price, force, token
+        self.sleep, self.clock, self.raw = sleep, clock, {}      # type: ignore[assignment]
+        self.docker, self.facts = "docker", {}                  # type: ignore[assignment]
+
+    def _must(self, script: str, what: str, timeout: int) -> str:
+        rc, out, err = self._run(script, timeout)
+        if rc != 0:
+            raise BenchError(f"{what} failed (exit code {rc}):\n{_tail(err or out)}")
+        return out
+
+    def _check(self) -> Dict[str, Any]:
+        return check.evaluate(check.parse(self._must(check.script(), "the host check", 420)), self.profile["needs"].get("disk_gb", check.MIN_DISK_GB))
+
+    def play(self) -> Dict[str, Any]:
+        """Always returns what was measured, also when a step fails: `error` then says why."""
+        doc: Dict[str, Any] = {"status": "ok", "error": None, "steps": []}
+        try:
+            self.log("check: read the machine's state")
+            before = doc["host"] = self._check()
+            self.facts = before["facts"]
+            bad = [f"{c['id']}: {c['summary']}" for c in before["checks"] if c["status"] == "fail"]
+            if bad and not self.force:
+                raise BenchError("the machine is not ready (see: labagent host check). " + ". ".join(bad))
+            for c in before["checks"]:
+                if c["status"] == "warn":
+                    self.log(f"  warning: {c['id']}: {c['summary']}")
+            if (self.facts.get("docker") or {}).get("access") == "root":
+                self.docker = "sudo -n docker"
+            self._room()
+            if self.watch:
+                self._record(doc)
+            for i, step in enumerate(self.profile["steps"]):
+                out: Dict[str, Any] = {"use": step["use"], "status": "ok"}
+                doc["steps"].append(out)
+                goes_on = step.get("on_failure") == "continue"
+                self.times.append((step["use"], self.clock()))
+                try:
+                    getattr(self, "_" + step["use"])(step, out, i)
+                except DoesNotFit as e:
+                    out.update(status="skip", summary=str(e))
+                    self.log(f"  skipped: {e}")
+                except BenchError as e:
+                    out["status"] = "fail"
+                    if not goes_on:
+                        raise
+                    out["summary"] = str(e).splitlines()[0].rstrip(":")
+                    self.raw[f"{i}-{step['use']}-error.txt"] = str(e) + "\n"
+                    self.log(f"  failed: {e}\n  going on with the next step")
+                if goes_on:
+                    continue
+                if out["status"] == "fail" and not self.force:
+                    raise BenchError(f"step {step['use']} failed: {out.get('summary', 'see the result')}")
+            models = [s for s in doc["steps"] if s["use"] == "vllm"]
+            if models and all(s["status"] == "skip" for s in models):
+                raise BenchError("no model of this profile fits on this machine. " + models[0]["summary"])
+            self.log("check: look for GPU errors the load caused")
+            doc["after"] = self._after(before, self._check())
+        except ValueError as e:                                 # BenchError, or the check's CollectError
+            doc["error"] = str(e)
+        finally:
+            if self.watch:
+                self._recorded(doc)
+        states = [s["status"] for s in doc["steps"]] + [doc.get("after", {}).get("status", "ok")]
+        doc["status"] = "failed" if doc["error"] or "fail" in states else "ok"
+        return doc
+
+    def _record(self, doc: Dict[str, Any]) -> None:
+        """Start the exporter, Prometheus and Grafana. The bench is what matters: without them it goes on."""
+        self.log("metrics: start NVIDIA's exporter, Prometheus and Grafana (about 1 GB to download the first time)")
+        doc["metrics"] = {"status": "unknown", "every_s": metrics.EVERY_S, "images": metrics.IMAGES}
+        try:
+            now = int(_kv(self._must(metrics.start_script(self.docker), "starting the metrics", 1200))["now"])
+        except (ValueError, KeyError) as e:
+            self.log(f"  warning: no metrics in this run. {e}")
+            return
+        self.recording = (now, self.clock())
+        self.watch()
+
+    def _recorded(self, doc: Dict[str, Any]) -> None:
+        """Copy the readings here and remove the containers."""
+        try:
+            if self.recording:
+                self.log("metrics: copy the readings and remove the containers")
+                begin, zero = self.recording
+                at = [(n, begin + round(c - zero)) for n, c in self.times] + [("", begin + round(self.clock() - zero))]
+                steps = [(n, a, b) for (n, a), (_, b) in zip(at, at[1:])]
+                rows = metrics.read(self._must(metrics.read_script(self.docker, begin), "reading the metrics", 300))
+                if rows:
+                    gpus = self.facts.get("gpus") or []
+                    self.raw["metrics.csv"] = metrics.table(rows, begin, steps)
+                    picture = metrics.chart(rows, begin, steps, f"{len(gpus)} x {gpus[0]['name']}" if gpus else "GPU")
+                    if picture:
+                        self.raw["metrics.svg"] = picture
+                    doc["metrics"].update(status="ok", readings=len(rows))
+                else:
+                    self.log("  warning: Prometheus had no readings")
+        except ValueError as e:
+            self.log(f"  warning: could not copy the metrics. {e}")
+        try:
+            self._run(metrics.stop_script(self.docker), 120)
+        except ValueError:
+            self.log(f"  warning: the metrics containers may still run. On the machine: {self.docker} rm -f -v " + " ".join(f"labagent-{n}" for n in metrics.IMAGES))
+
+    def _room(self) -> None:
+        """Say no before downloading gigabytes that cannot fit."""
+        need = self.profile["needs"].get("vram_gb")
+        gpus = self.facts.get("gpus") or []
+        for s in self.profile["steps"]:
+            if s["use"] in ("vllm", "burn") and gpus and not s.get("needs"):
+                n = self._gpus(s) if s["use"] == "vllm" else len(gpus)
+                have = sum(g["memory_mib"] or 0 for g in gpus[:n]) * 1024 ** 2 / 1e9
+                if need and have < need:
+                    raise BenchError(f"this profile needs {need} GB of GPU memory and {n} GPU{'s' if n > 1 else ''} here have {have:.0f} GB")
+
+    def _gpus(self, step: Dict[str, Any]) -> int:
+        have = len(self.facts.get("gpus") or [])
+        n = have if step["gpus"] == "all" else step["gpus"]
+        if not have or n > have:
+            raise BenchError(f"the profile wants {n or 'some'} GPUs and this machine shows {have}")
+        return n
+
+    def _after(self, a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
+        get = lambda d, i: next(c for c in d["checks"] if c["id"] == i)      # noqa: E731
+        new = []
+        if get(b, "xid")["status"] == "warn" and get(b, "xid")["summary"] != get(a, "xid")["summary"]:
+            new.append(get(b, "xid")["summary"])
+        errors = lambda d: sum(g["ecc_errors"] or 0 for g in d["facts"]["gpus"])      # noqa: E731
+        if errors(b) > errors(a):
+            new.append("new uncorrected memory errors")
+        if len(b["facts"]["gpus"]) < len(a["facts"]["gpus"]):
+            new.append("a GPU disappeared")
+        unread = get(b, "xid")["status"] == "unknown"
+        return {"status": "fail" if new else "unknown" if unread else "ok",
+                "summary": ". ".join(new) or ("no new memory errors, but the kernel log could not be read" if unread else "no new GPU errors")}
+
+    def _until(self, script: str, minutes: int, what: str, limit: int) -> str:
+        """Ask every 15 seconds while the answer is `true`, and return the answer that is not. A detached test runs on without us, so a dropped
+        connection gets about 10 minutes to come back."""
+        began = said = self.clock()
+        lost = 0
+        while True:
+            try:
+                state = self._must(script, f"looking at the {what}", 120).strip()
+                lost = 0
+            except ValueError:
+                lost, state = lost + 1, "true"
+                if lost > 20:
+                    raise
+            if state != "true":
+                return state
+            now = self.clock()
+            if now - began > limit * 60:
+                raise BenchError(f"the {what} did not stop when its time was up ({limit} minutes)")
+            if now - said >= 300:
+                said = now
+                self.log(f"  {round((now - began) / 60)} min" + (f" of {minutes}" if minutes else ""))
+            self.sleep(30 if lost else 15)
+
+    def _diag(self, step, out, i) -> None:
+        out.update(level=step["level"], image=step["image"])
+        self._image(step, out)
+        try:
+            self.log(f"diag: NVIDIA DCGM level {step['level']}, {DIAG_TIME[step['level']]}")
+            self._must(diag_start_script(step, self.docker), "starting DCGM", 180)
+            if self._until(diag_state_script(self.docker), 0, "DCGM diagnostics", step["timeout_min"]) != "done":
+                raise BenchError("the DCGM container stopped before the diagnostics were done")
+            text = self._must(diag_result_script(self.docker), "reading DCGM's result", 120)
+        finally:
+            self._clean("diag")
+        self.raw[f"{i}-diag.txt"] = text
+        m = re.match(r"@@ rc (\d+)\n(.*)\n@@ err\n?", text, re.S)
+        out.update(read_diag(int(m.group(1)), m.group(2)) if m else {"status": "fail", "summary": "DCGM's result was cut short", "tests": {}, "messages": []})
+        for line in out.pop("messages"):                        # may name a bus address: shown and in raw/, not in the publishable result
+            self.log(f"  {line[:300]}")
+        self.log(f"  {out['status']}: {out['summary']}")
+
+    def _security(self, step, out, i) -> None:
+        """Findings stay out of the result, and neither they nor a failure to read them stop the run."""
+        self.log("security: read versions, open ports, logins and leftovers")
+        try:
+            text = self._must(security.script(), "the security check", 420)
+            parts = check.parse(text)
+        except ValueError as e:
+            out.update(status="unknown", summary="the security check could not run")
+            self.log(f"  warning: {e}")
+            return
+        self.table = self.minimums()
+        self.findings = security.evaluate(parts, self.table, self.my_keys)
+        out["summary"] = "done, the findings are in a private file"
+        self.log(f"  {security.verdict(self.findings)}")
+
+    def _shell(self, step, out, i) -> None:
+        self.log(f"shell: {step['name']}")
+        rc, text, err = self._run(step["run"] + "\n", step["timeout_min"] * 60)
+        self.raw[f"{i}-{step['name']}.txt"] = text + err
+        out.update(name=step["name"], exit_code=rc, status="ok" if rc == 0 else "fail", summary=f"{step['name']} ended with exit code {rc}")
+
+    def _system(self, step, out, i) -> None:
+        out.update(image=step["image"])
+        began = self.clock()
+        self._image(step, out)
+        out["image_seconds"] = None if out.pop("image_cached") else round(self.clock() - began)
+        try:
+            self.log("system: speed of the CPU, memory, disk, network and GPUs, about 3 minutes")
+            self._must(system_script(step, self.docker), "starting the system test", 180)
+            self._until(burn_state_script(self.docker), 0, "system test", 30 + step["seconds"])
+            text = self._must(f"{self.docker} logs {BOX} 2>&1\n", "reading the system test's result", 300)
+        finally:
+            self._clean("system")
+        self.raw[f"{i}-system.txt"] = text
+        out.update(read_system(text))
+        self.log(f"  {out['status']}: {out['summary']}")
+
+    def _image(self, step, out) -> None:
+        """Pull the image, after a look at the room for it."""
+        d, use = self.docker, step["use"]
+        got = _kv(self._must(prepare_script(step, d), "preparing Docker", 120))
+        need, free = self.profile["needs"].get("disk_gb"), int(got.get("free_kb") or 0) * 1024 / 1e9
+        own = (step.get("needs") or {}).get("disk_gb")
+        if own and not self.force and free < own + (0 if got.get("cached") == "yes" else VLLM_GB):
+            raise DoesNotFit(f"{step['model']} needs {own} GB of disk{'' if got.get('cached') == 'yes' else f' and the image {VLLM_GB} GB'}, and {free:.0f} GB are free")
+        if step["use"] == "system":
+            out["image_cached"] = got.get("cached") == "yes"
+        if need and free < need and got.get("cached") != "yes":
+            raise BenchError(f"{free:.0f} GB free where Docker keeps its files, and this profile needs {need} GB. Set vllm.cache to a folder on a bigger disk "
+                             "for the model, or move Docker's data folder")
+        self.log(f"{use}: get the image {step['image']}" + (" (already there)" if got.get("cached") == "yes" else f" (about {SIZES.get(use, 10)} GB)"))
+        digests = self._must(pull_script(step, d), "pulling the image", 5400).split()
+        out["image_digest"] = digests[0].split("@")[-1] if digests else ""
+
+    def _clean(self, use: str) -> None:
+        self.log(f"{use}: remove the container (what was downloaded stays)")
+        try:
+            self._run(cleanup_script(self.docker), 120)
+        except ValueError:                                      # a lost connection: keep the first error, and say what is left behind
+            self.log(f"  warning: could not remove it. On the machine: {self.docker} rm -f {BOX}")
+
+    def _burn(self, step, out, i) -> None:
+        out.update(image=step["image"], minutes=step["minutes"])
+        self._image(step, out)
+        try:
+            self.log(f"burn: matrix math on every GPU for {step['minutes']} minutes")
+            self._must(burn_script(step, self.docker), "starting the burn test", 180)
+            self._until(burn_state_script(self.docker), step["minutes"], "burn test", step["minutes"] + 15)
+            text = self._must(f"{self.docker} logs {BOX} 2>&1\n", "reading the burn test's result", 300)
+        finally:
+            self._clean("burn")
+        self.raw[f"{i}-burn.txt"] = text
+        out.update(read_burn(text, step["minutes"]))
+        self.log(f"  {out['status']}: {out['summary']}")
+
+    def _vllm(self, step, out, i) -> None:
+        d, n = self.docker, self._gpus(step)
+        out.update(model=step["model"], image=step["image"], gpus=n, args=step["args"], results=[])
+        have = sum(g["memory_mib"] or 0 for g in self.facts["gpus"][:n]) * 1024 ** 2 / 1e9
+        if have < step["needs"].get("vram_gb", 0) and not self.force:
+            raise DoesNotFit(f"{step['model']} needs {step['needs']['vram_gb']} GB of GPU memory, and {n} GPU{'s' if n > 1 else ''} here have {have:.0f} GB")
+        self._image(step, out)
+        try:
+            self.log(f"vllm: download and load {step['model']} on {n} GPU{'s' if n > 1 else ''}")
+            began = self.clock()
+            script = serve_script(step, d, n, bool(self.token))
+            self._must((f"HF_TOKEN={quote(self.token)}\n" if self.token else "") + script, "starting vLLM", 180)
+            self._wait(step, began)
+            out["start_seconds"] = round(self.clock() - began)
+            v = _kv(self._must(versions_script(step, d), "reading versions", 120))
+            out["vllm_version"], shots = v.get("vllm", ""), v.get("snapshots", "").split()
+            out["model_revision"] = step["revision"] if step["revision"] in shots else v.get("main") or step["revision"]
+            self.log(f"  ready after {out['start_seconds']} s")
+            for client in CLIENTS[step["client"]]:
+                if client == "aiperf":
+                    self._aiperf_image(step, out)
+                for work in step["workloads"]:
+                    for users in step["concurrency"]:
+                        self._level(step, out, i, work, users, client)
+        finally:
+            self._clean("vllm")
+        if any(r["status"] == "fail" for r in out["results"]):
+            out.update(status="fail", summary="some requests failed")
+
+    def _aiperf_image(self, step, out) -> None:
+        self.log(f"aiperf: get the image {step['aiperf_image']} (0.5 GB)")
+        digests = self._must(pull_script({"image": step["aiperf_image"]}, self.docker), "pulling the AIPerf image", 1800).split()
+        out.update(aiperf_image=step["aiperf_image"], aiperf_digest=digests[0].split("@")[-1] if digests else "")
+
+    def _wait(self, step, began: float) -> None:
+        said = began
+        while True:
+            state = self._must(ready_script(self.docker), "asking vLLM whether it is ready", 120)
+            first, _, rest = state.partition("\n")
+            if first == "ready":
+                return
+            if first == "stopped":
+                raise BenchError(f"vLLM stopped while loading the model. Its last lines:\n{_tail(rest, 25)}")
+            if self.clock() - began > step["start_timeout_min"] * 60:
+                raise BenchError(f"vLLM was not ready after {step['start_timeout_min']} minutes. For a big model raise vllm.start_timeout_min")
+            if self.clock() - said >= 60:
+                said = self.clock()
+                self.log(f"  still loading, {round((said - began) / 60)} min")
+            self.sleep(10)
+
+    def _level(self, step, out, i, work, users: int, client: str) -> None:
+        runs, gpu, count = [], [], requests_for(step, users)
+        for k in range(step["repeats"]):
+            self.log(f"{client}: {work['name']}, {users} at once, {count} requests, run {k + 1} of {step['repeats']}")
+            raw, g = read_load(self._must(aiperf_script(step, self.docker, work, users, out["model_revision"]) if client == "aiperf" else
+                                          load_script(step, self.docker, work, users), "the benchmark", 7200))
+            self.raw[f"{i}-{'aiperf-' if client == 'aiperf' else ''}{work['name']}-c{users}-run{k + 1}.json"] = json.dumps(raw, indent=2)
+            runs.append(read_aiperf(raw) if client == "aiperf" else raw)
+            gpu.append(g)
+        row = {"client": client, **summarize(work, users, count, runs, gpu, self.price)}
+        out["results"].append(row)
+        self.log(f"  {row['output_tok_s']} output tokens/s, first token {row['ttft_ms_p50']} ms (p50)")
+
+
+def plan(profile: Dict[str, Any], record: bool = False) -> str:
+    """Every command of the profile, for --dry-run. GPU counts and sudo are known only on the machine, so it shows 1 GPU and plain docker."""
+    parts = [("check (read only)", "# labagent/host/collect.sh: the same as `labagent host check`\n")]
+    if record:
+        parts.append(("metrics: start", metrics.start_script("docker")))
+    for s in profile["steps"]:
+        if s["use"] == "diag":
+            parts += [("diag: prepare", prepare_script(s, "docker")), ("diag: image", pull_script(s, "docker")),
+                      (f"diag: start DCGM level {s['level']}", diag_start_script(s, "docker")), ("diag: is it done? (asked until it is)", diag_state_script("docker")),
+                      ("diag: result", diag_result_script("docker")), ("diag: clean up", cleanup_script("docker"))]
+        elif s["use"] == "shell":
+            parts.append((f"shell {s['name']}", s["run"] + "\n"))
+        elif s["use"] == "security":
+            parts.append(("security (read only)", security.script()))
+        elif s["use"] == "system":
+            parts += [("system: prepare", prepare_script(s, "docker")), ("system: image", pull_script(s, "docker")), ("system: speed tests", system_script(s, "docker")),
+                      ("system: clean up", cleanup_script("docker"))]
+        elif s["use"] == "burn":
+            parts += [("burn: prepare", prepare_script(s, "docker")), ("burn: image", pull_script(s, "docker")),
+                      (f"burn: {s['minutes']} minutes", burn_script(s, "docker")), ("burn: clean up", cleanup_script("docker"))]
+        else:
+            n = 1 if s["gpus"] == "all" else s["gpus"]
+            parts += [("vllm: prepare", prepare_script(s, "docker")), ("vllm: image", pull_script(s, "docker")),
+                      (f"vllm: start (--tensor-parallel-size is the number of GPUs: {s['gpus']})", serve_script(s, "docker", n))]
+            for client in CLIENTS[s["client"]]:
+                if client == "aiperf":
+                    parts.append(("aiperf: image", pull_script({"image": s["aiperf_image"]}, "docker")))
+                for w in s["workloads"]:
+                    for c in s["concurrency"]:
+                        parts.append((f"{client}: {w['name']}, {c} at once, {s['repeats']} times",
+                                      aiperf_script(s, "docker", w, c, s["revision"]) if client == "aiperf" else load_script(s, "docker", w, c)))
+            parts.append(("vllm: clean up", cleanup_script("docker")))
+    parts.append(("check again, for new GPU errors", "# the same as the first\n"))
+    if record:
+        parts += [("metrics: copy the readings (0 is the start time)", metrics.read_script("docker", 0)), ("metrics: clean up", metrics.stop_script("docker"))]
+    return "\n".join(f"### {i}. {t}\n{body}" for i, (t, body) in enumerate(parts, 1))

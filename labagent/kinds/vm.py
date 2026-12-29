@@ -314,13 +314,18 @@ class GpuNotebooks(Kind):
         facts["ssh_key_verified"] = True
         return facts
 
+    @staticmethod
+    def _make_key(ctx: Context) -> str:
+        """No key file anywhere: make labagent's shared one, so a first create needs no setup."""
+        f = keyfiles.default_key_file()
+        ctx.services.get("ensure_key", keyfiles.ensure_key)(f, "labagent")
+        ctx.log(f"  ssh key: made {f}, the one key labagent uses on every cloud")
+        return f
+
     def _inline_key(self, ctx: Context) -> Dict[str, Any]:
         """A cloud with no key list (Nebius): the key is put on the VM when it is created, so what is needed is the PUBLIC half of the private file we log in with.
         It is kept in state (a public key is not a secret), so the host step and a rerun ask for the same key."""
-        cloud, f = self._cloud(ctx), self._key_file(ctx)
-        if not f:
-            raise StepError("no SSH key to log in with. Make one that every cloud shares: labagent ssh-key add --cloud all --name labagent. "
-                            f"{cloud} installs its public half on the VM when it is created")
+        cloud, f = self._cloud(ctx), self._key_file(ctx) or self._make_key(ctx)
         if str(ctx.params["ssh_key_id"] or "").strip():
             ctx.log(f"  warning: ssh_key_id is ignored on {cloud}: it has no key list, so the key in {os.path.basename(f)} is installed on the VM when it is created")
         public = ctx.services.get("public_half", keyfiles.public_half)(f)
@@ -330,17 +335,19 @@ class GpuNotebooks(Kind):
         return {"ssh_key_id": "", "ssh_key_name": "installed at creation", "ssh_key_fingerprint": fingerprint, "ssh_key_verified": True}
 
     def _find_key(self, ctx: Context, prov) -> Dict[str, Any]:
-        cloud, f = self._cloud(ctx), self._key_file(ctx)
-        if not f:
-            raise StepError("no SSH key to log in with. Make one that every cloud shares: labagent ssh-key add --cloud all --name labagent. "
-                            "A launch then finds it in your account by its fingerprint, with no ssh_key_id to copy. Without a key of your own the cloud "
-                            "installs its default one, whose private half is not on this machine, and the launch could never log in")
+        """The key in the account that matches our private file. labagent's own shared key is added when it is missing (a public key, free, and it
+        is reused from then on). A key file you named yourself is never added for you: that one is refused, with the command that adds it."""
+        cloud, f = self._cloud(ctx), self._key_file(ctx) or self._make_key(ctx)
         mine = ctx.services.get("private_fingerprint", keyfiles.private_fingerprint)(f)
         key = next((k for k in prov.ssh_keys() if k.fingerprint and k.fingerprint == mine), None)
+        if key is None and f == keyfiles.default_key_file():
+            key, _ = prov.add_ssh_key("labagent", ctx.services.get("public_half", keyfiles.public_half)(f))
+            ctx.state["ssh_key_id"] = key.id
+            ctx.log(f"  ssh key: {key.name} ({key.id}), {mine}, added to your {cloud} account (the public half only)")
+            return {"ssh_key_id": key.id, "ssh_key_name": key.name, "ssh_key_fingerprint": mine, "ssh_key_verified": True}
         if key is None:
-            more = "" if f == keyfiles.default_key_file() else f" --file {shlex.quote(f)}"
             raise StepError(f"the key file {os.path.basename(f)} ({mine}) is not in your {cloud} account, so nothing was rented. "
-                            f"Add it (free): labagent ssh-key add --cloud {cloud} --name labagent{more}")
+                            f"Add it (free): labagent ssh-key add --cloud {cloud} --name labagent --file {shlex.quote(f)}")
         ctx.state["ssh_key_id"] = key.id                  # the host step builds its request from state: it must see the id found here
         ctx.log(f"  ssh key: {key.name} ({key.id}), {key.fingerprint}, found in {cloud} by the fingerprint of {os.path.basename(f)}")
         return {"ssh_key_id": key.id, "ssh_key_name": key.name, "ssh_key_fingerprint": key.fingerprint, "ssh_key_verified": True}
@@ -413,11 +420,11 @@ class GpuNotebooks(Kind):
     def deploy_steps(self, ctx: Context) -> List[Step]:
         shared, whole = ctx.params.get("mode") == "shared", ctx.params.get("mode") == "whole"
         if not self._jupyter(ctx):                          # the machine only: nothing is installed on it
-            return [Step("preflight", "Check the offer (read only, nothing is created)", self._preflight, check=lambda c: bool(c.state.get("host_id"))),
+            return [Step("preflight", "Check the offer and the ssh key (nothing is rented)", self._preflight, check=lambda c: bool(c.state.get("host_id"))),
                     Step("host", "Create the GPU VM and wait until it is active", self._host, check=self._host_ready),
                     Step("login", "Wait until ssh login works and read the GPUs (nothing is installed)", self._login),
                     Step("report", "Print the ssh command", self._report_ssh)]
-        return [Step("preflight", "Check the offer (read only, nothing is created)", self._preflight, check=lambda c: bool(c.state.get("host_id"))),
+        return [Step("preflight", "Check the offer and the ssh key (nothing is rented)", self._preflight, check=lambda c: bool(c.state.get("host_id"))),
                 Step("host", "Create the GPU VM and wait until it is active", self._host, check=self._host_ready),
                 Step("setup", "Install the lab installer on the VM (no MIG: one JupyterLab gets the whole VM)" if whole
                      else "Install the lab installer on the VM (no MIG: the labs will share the GPU)" if shared

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- One ssh key by default, everywhere: `instance create` now makes labagent's shared key when there is none and adds its public half to the cloud
+  account when it is missing, instead of stopping. A key file you name yourself is still never added without being told. New:
+  `labagent ssh-key add --to user@address` puts the key on a machine labagent did not rent. `--name` is now optional.
+- New command: `labagent host bench TARGET --profile NAME|FILE` measures a GPU machine. `smoke`: a read-only security check (findings stay in a private file), CPU, RAM, disk, network and GPU speed.
+  `burn`: DCGM level 4, then checked matrix math with heat over time. `llm`: four models with vLLM, 9B to 120B, skipping what does not fit; the load comes from `vllm bench serve`, NVIDIA AIPerf or both (`vllm.client`). `smoke,burn,llm`
+  runs all three with one report. Models are measured at several load
+  levels, each repeated. A profile is a YAML file with ordered steps (`system`, `diag`, `vllm`, `burn`, `shell`), with a pinned image and model revision;
+  `--model` and `--param` change it, `--dry-run` prints every command. It writes `result.json` and a `report.md` with no address in it.
+  `--metrics` records every GPU with Prometheus, shows it live in Grafana over an ssh tunnel, and saves `metrics.csv` and a chart, `metrics.svg`.
+  `labagent host profiles` lists the built-in ones. `smoke` (without its newer `system` step) and `burn` ran on a real RTX A6000, `burn --metrics` on an A100; the others are tested with a stub Docker only. [Guide](docs/host-bench.md).
+- New command: `labagent host check user@address` (or an instance name) reads a GPU machine over ssh and says whether it is ready to benchmark:
+  GPUs on the PCI bus against `nvidia-smi`, driver and kernel module type, NVLink fabric, GPU errors, Docker, disk, and with `--speed` a timed
+  download. It changes nothing on the machine. Run on one real RTX A6000; machines with several GPUs are tested against a made-up one only. [Guide](docs/host-check.md).
 - Fix: a rerun of `labagent instance create NAME` could turn an existing machine into another one. A VM made with `--app jupyter --mode whole
   --ttl 2h`, created again with fewer flags, was resumed as a plain VM (it reported "nothing installed" while JupyterLab still ran on it) and
   its record lost the TTL. Now a rerun reuses the settings the first create saved, and one that changes the cloud, GPU, vendor, region, os, app,

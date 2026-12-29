@@ -14,6 +14,9 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
+# --- Results of `labagent host bench` run from this folder ----------------
+labagent-bench/
+
 # --- Secrets, keys, credentials ----------------------------------------
 *.pem
 *.key

@@ -12,6 +12,7 @@ import sys
 ALLOWED_EMAIL = re.compile(r"@(([a-z0-9-]+\.)*example\.(com|org|net)|users\.noreply\.github\.com|[a-z0-9.-]+\.(test|example|invalid))$", re.I)
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 ACCOUNT = re.compile(r"(?<![\d])(?!123456789012|099720109477)\d{12}(?![\d])")
+HASH = re.compile(r"\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b")      # a git commit or a sha256: may hold 12 digits in a row by chance
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 KEYS = re.compile(r"AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY-----|aws_secret_access_key\s*=\s*\S{20,}", re.I)
 SKIP = ("LICENSE", ".venv/")
@@ -33,7 +34,7 @@ def main() -> int:
                 if not ALLOWED_EMAIL.search(m.group(0)):
                     bad.append(f"{f}:{n}: email")
             line = UUID.sub("<uuid>", line)
-            if any(not re.fullmatch(r"(\d)\1{11}", m.group(0)) for m in ACCOUNT.finditer(line)) and "arn:" not in line.lower().replace("arn:aws:iam::aws", ""):
+            if any(not re.fullmatch(r"(\d)\1{11}", m.group(0)) for m in ACCOUNT.finditer(HASH.sub("", line))) and "arn:" not in line.lower().replace("arn:aws:iam::aws", ""):
                 # bare 12-digit numbers outside ARNs are still suspicious
                 bad.append(f"{f}:{n}: 12-digit number (AWS account id?)")
             elif re.search(r"arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:(?!123456789012|\*|\{)\d{12}:", line):
