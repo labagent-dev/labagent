@@ -24,7 +24,17 @@ Every table starts with whose answer it is: `Shadeform . GPU offers . on-demand,
 | `ssh-key list --cloud C` | SSH keys already in your account at `C`: id, name, whether it is the account default, and its SHA256 fingerprint. Never the key |
 | `ssh-key add --cloud C --name N [--file PATH]` | Makes an ed25519 key at `PATH` (default `~/.labagent/keys/labagent_ed25519`, the same file for every cloud, no passphrase, mode 0600) if the file does not exist, never overwrites one, and adds only its public half to the account. A key already there is reused. `--cloud all` does it for every cloud whose API key is set (others are skipped, and one failing does not stop the rest; exit 2 if any failed). Launches find the key by fingerprint, so the `ssh_key_id` it prints is optional |
 
-`--cloud` is required. `labagent cloud list` lists the values. A key comes from the cloud's environment variable (Shadeform: `SHADEFORM_API_KEY`, Lambda: `LAMBDA_API_KEY`, RunPod: `RUNPOD_API_KEY`, JarvisLabs: `JL_API_KEY`, Nebius: `NEBIUS_IAM_TOKEN`, see Nebius below), then the cloud's section of `~/.labagent/credentials`, then, for Lambda, RunPod and JarvisLabs, the file `~/.labagent/keys/lambda_api_key`, `runpod_api_key` or `jarvislabs_api_key` holding just the key. It is only ever sent to that cloud. A key file other users can read gets a warning: `chmod 600` it.
+`--cloud` is required. `labagent cloud list` lists the values. Every cloud with an API key looks in the same three places, first found wins: its environment variable, its section of `~/.labagent/credentials`, then its own file under `~/.labagent/keys/`. `credentials` holds all of them in one file; use the key files if you prefer one file per cloud.
+
+| Cloud | Environment | Section in `credentials` | Key file in `~/.labagent/keys/` |
+|---|---|---|---|
+| Shadeform | `SHADEFORM_API_KEY` | `[shadeform]` | `shadeform_api_key` |
+| Lambda | `LAMBDA_API_KEY` | `[lambda]` | `lambda_api_key` |
+| RunPod | `RUNPOD_API_KEY` | `[runpod]` | `runpod_api_key` |
+| JarvisLabs | `JL_API_KEY` | `[jarvislabs]` | `jarvislabs_api_key` |
+| Nebius, Nebius Devlab | `NEBIUS_IAM_TOKEN` | `[nebius]` | `nebius_iam_token` (a 12 hour token; other ways to log in are under Nebius below) |
+
+AWS, Azure and Google Cloud have no key here: labagent uses the login of their own command line tool. A key is only ever sent to its own cloud. A key file other users can read gets a warning: `chmod 600` it.
 
 ## One key, everywhere
 
@@ -141,7 +151,7 @@ Add `--json`. Every document has `schema` (what it is, and its version), `status
 ```json
 {"schema": "compute.clouds/1", "status": "ok", "clouds": [
   {"id": "shadeform", "title": "Shadeform", "capabilities": ["offers", "ssh_keys", "launch"], "warnings": [],
-   "credentials": {"configured": true, "source": "environment", "env_var": "SHADEFORM_API_KEY", "file": "~/.labagent/credentials", "section": "shadeform"}}]}
+   "credentials": {"configured": true, "source": "environment", "env_var": "SHADEFORM_API_KEY", "file": "~/.labagent/credentials", "section": "shadeform", "key_file": "~/.labagent/keys/shadeform_api_key"}}]}
 ```
 
 ```json

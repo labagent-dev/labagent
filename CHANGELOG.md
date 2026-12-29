@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- API keys work the same on every cloud: the environment variable, then the `[cloud]` section of `~/.labagent/credentials`, then
+  `~/.labagent/keys/<cloud>_api_key`. Shadeform was the one cloud without a key file: `keys/shadeform_api_key` now works. Existing setups need no change.
+- Fix: `cloud list` told Nebius Devlab users to use a `[nebius-devlab]` section that was never read. It is `[nebius]`, the same login as Nebius.
+- Fix: the web console did not copy a JarvisLabs key kept in `keys/jarvislabs_api_key`.
+
 ## 0.4.7
 
 - One ssh key by default, everywhere: `instance create` now makes labagent's shared key when there is none and adds its public half to the cloud

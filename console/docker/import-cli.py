@@ -17,8 +17,10 @@ FILES = [                                             # relative to $HOME; all a
     ".labagent/credentials",                          # [shadeform], [lambda], ... sections
     ".labagent/keys/labagent_ed25519",                # the one launch key every cloud shares (labagent compute ssh-key-add)
     ".labagent/keys/labagent_ed25519.pub",
+    ".labagent/keys/shadeform_api_key",
     ".labagent/keys/lambda_api_key",
     ".labagent/keys/runpod_api_key",
+    ".labagent/keys/jarvislabs_api_key",
     ".labagent/keys/nebius_iam_token",
     ".labagent/keys/nebius_project_id",
     ".labagent/keys/nebius_service_account.json",

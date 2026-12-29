@@ -29,7 +29,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ComputeError
-from .providers import USER_AGENT, ApiError, Host, HostSpec, Offer, OfferQuery, Provider, SshKey, credentials_path, fingerprint_of, free_key_name, read_secret
+from .providers import USER_AGENT, ApiError, Host, HostSpec, Offer, OfferQuery, Provider, SshKey, fingerprint_of, free_key_name
 
 REGIONS = {"IN1": ("india-chennai-01", "https://backendc.jarvislabs.net"),
            "IN2": ("india-noida-01", "https://backendn.jarvislabs.net"),
@@ -114,13 +114,7 @@ class JarvislabsProvider(Provider):
     def __init__(self, api_key: Optional[str] = None, http=None):
         self.warnings: List[str] = []
         if http is None:
-            key = api_key
-            if not key:
-                key, self.warnings = read_secret("jarvislabs", self.env_var, key_file=self.key_file)
-            if not key:
-                raise ComputeError(f"no JarvisLabs API key: set {self.env_var}, or put it under [jarvislabs] in {credentials_path()}, "
-                                   f"or in ~/.labagent/keys/{self.key_file}. Get one at https://jarvislabs.ai/settings/api-keys")
-            http = make_http(key)
+            http = make_http(api_key or self._load_key("https://jarvislabs.ai/settings/api-keys"))
         self._http = http
         self._fresh: set = set()                    # ids created by this process: right after create the API may not list them yet
         self._usd: Optional[bool] = None
@@ -131,8 +125,7 @@ class JarvislabsProvider(Provider):
             return self._http(method, REGIONS[region_code(region) or DEFAULT_REGION][1], path, params, body)
         except ApiError as e:
             if e.status in (401, 403):
-                raise ComputeError(f"JarvisLabs rejected the API key (HTTP {e.status}). Check {self.env_var}, ~/.labagent/credentials "
-                                   f"or ~/.labagent/keys/{self.key_file}")
+                raise ComputeError(f"JarvisLabs rejected the API key (HTTP {e.status}). Check {self._key_places()}")
             if e.status == 429:
                 raise ComputeError("JarvisLabs says too many requests (HTTP 429): wait a minute and try again")
             raise

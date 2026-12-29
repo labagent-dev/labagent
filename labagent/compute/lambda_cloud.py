@@ -25,8 +25,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ComputeError
-from .providers import (NAME_RE, free_key_name, USER_AGENT, ApiError, Host, HostSpec, Http, Offer, OfferQuery, Provider, SshKey, credentials_path,
-                        fingerprint_of, read_secret)
+from .providers import (NAME_RE, free_key_name, USER_AGENT, ApiError, Host, HostSpec, Http, Offer, OfferQuery, Provider, SshKey, fingerprint_of)
 
 BASE = "https://cloud.lambda.com"                  # cloud.lambda.ai and cloud.lambdalabs.com still answer but are marked deprecated
 VENDOR = "lambda"
@@ -96,13 +95,7 @@ class LambdaProvider(Provider):
     def __init__(self, api_key: Optional[str] = None, http: Optional[Http] = None):
         self.warnings: List[str] = []
         if http is None:
-            key = api_key
-            if not key:
-                key, self.warnings = read_secret("lambda", self.env_var, key_file=self.key_file)
-            if not key:
-                raise ComputeError(f"no Lambda API key: set {self.env_var}, or put it under [lambda] in {credentials_path()}, "
-                                   f"or in ~/.labagent/keys/{self.key_file}")
-            http = make_http(key)
+            http = make_http(api_key or self._load_key())
         self._http = http
 
     # ---- plumbing ----
@@ -111,7 +104,7 @@ class LambdaProvider(Provider):
             return self._http(method, path, body)
         except ApiError as e:
             if e.status in (401, 403):
-                raise ComputeError(f"Lambda rejected the API key: check {self.env_var}, ~/.labagent/credentials or ~/.labagent/keys/{self.key_file}")
+                raise ComputeError(f"Lambda rejected the API key: check {self._key_places()}")
             raise
 
     def _data(self, method: str, path: str, body: Optional[dict] = None) -> Any:

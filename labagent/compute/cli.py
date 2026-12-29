@@ -385,7 +385,8 @@ def _key_add_all(args, s: Style):
             rows.append({**row, "status": "skipped", "error": "nothing to add: this cloud has no key list, so the key is installed on each VM when it is created"})
             continue
         if c not in configured:
-            rows.append({**row, "status": "skipped", "error": f"no API key: set {c['credentials']['env_var']} or [{c['id']}] in {c['credentials']['file']}"})
+            rows.append({**row, "status": "skipped", "error": f"no API key: set {c['credentials']['env_var']} or [{c['credentials']['section']}] in {c['credentials']['file']}"
+                                                               + (f" or put it in {c['credentials']['key_file']}" if c["credentials"].get("key_file") else "")})
             continue
         try:
             key, added = providers.make(c["id"]).add_ssh_key(name, public)

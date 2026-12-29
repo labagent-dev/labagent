@@ -7,7 +7,7 @@ Everything labagent keeps is under `~/.labagent` (`LABAGENT_HOME` overrides it).
 | The instance record behind `instance list` and `delete NAME` | `instances.json` | No: name, kind, cloud, settings, created time, TTL, cohort |
 | Each instance's state: cloud, host id, address, URLs, price, planned end | `packs/<store>/<name>.json` | No |
 | Notebook logins (token or password per notebook) | `packs/<store>/<name>-credentials.csv` | **Yes**, 0600 |
-| Cloud API keys | environment, `credentials` (`[cloud]` sections), or for some clouds `keys/<cloud>_api_key` | **Yes**: keep them 0600 |
+| Cloud API keys | environment, `credentials` (`[cloud]` sections), or `keys/<cloud>_api_key` (Nebius: `keys/nebius_iam_token`) | **Yes**: keep them 0600 |
 | The shared SSH key (`ssh-key add --cloud all`) | `keys/labagent_ed25519` | **Yes**, 0600 |
 | MCP background jobs | `mcp/jobs/` | No (results without secrets), folder 0700 |
 
