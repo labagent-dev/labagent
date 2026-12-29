@@ -6,7 +6,7 @@
 #
 # One learner who loads a large model can make the others run out of GPU memory: keep labs small, and use mode: mig
 # (launch.shadeform.example.yaml) on an H100, H200 or A100 when learners must not affect each other.
-# One-time: an API key in SHADEFORM_API_KEY, or under [shadeform] in ~/.labagent/credentials.
+# One-time: an API key in SHADEFORM_API_KEY, or under [shadeform] in ~/.labagent/credentials, or alone in ~/.labagent/keys/shadeform_api_key (chmod 600).
 # One-time: a key every cloud shares:  labagent ssh-key add --cloud all --name labagent
 description: 4 JupyterLabs sharing one RTX 5090 (no isolation)
 kind: vm

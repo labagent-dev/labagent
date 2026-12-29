@@ -32,8 +32,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ComputeError
-from .providers import (NAME_RE, USER_AGENT, ApiError, Host, HostSpec, Http, Offer, OfferQuery, Provider, SshKey, credentials_path,
-                        fingerprint_of, read_secret)
+from .providers import (NAME_RE, USER_AGENT, ApiError, Host, HostSpec, Http, Offer, OfferQuery, Provider, SshKey, fingerprint_of)
 
 BASE = "https://api.runpod.io"
 SSH_USER = "root"
@@ -101,13 +100,7 @@ class RunpodProvider(Provider):
     def __init__(self, api_key: Optional[str] = None, http: Optional[Http] = None):
         self.warnings: List[str] = []
         if http is None:
-            key = api_key
-            if not key:
-                key, self.warnings = read_secret("runpod", self.env_var, key_file=self.key_file)
-            if not key:
-                raise ComputeError(f"no RunPod API key: set {self.env_var}, or put it under [runpod] in {credentials_path()}, "
-                                   f"or in ~/.labagent/keys/{self.key_file}")
-            http = make_http(key)
+            http = make_http(api_key or self._load_key())
         self._http = http
 
     # ---- plumbing ----
@@ -122,7 +115,7 @@ class RunpodProvider(Provider):
                 except (ValueError, AttributeError):
                     pass
                 raise ComputeError(f"RunPod rejected the API key (HTTP {e.status})" + (f": {why}" if why else " or it lacks the scope this call needs") +
-                                   f". Check {self.env_var}, ~/.labagent/credentials or ~/.labagent/keys/{self.key_file}")
+                                   f". Check {self._key_places()}")
             if e.status == 429:
                 raise ComputeError("RunPod says too many requests (HTTP 429): wait a minute and try again")
             raise

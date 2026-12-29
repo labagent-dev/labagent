@@ -3,7 +3,7 @@
 By default `labagent instance create` rents a GPU VM and prints its ssh command: nothing is installed on it. Add `--app jupyter` (in a file, `app: jupyter`) and it also splits each GPU into NVIDIA MIG slices and gives every slice its own Docker container with JupyterLab, then prints a URL and a login for every lab. `--mode` and `--notebooks` apply only with `--app jupyter`. An H100 gives 7 isolated labs and an 8-GPU box 56: one per person on a team, in a class or at a hackathon.
 
 ```bash
-# one-time: put your key in ~/.labagent/credentials (chmod 600), or export SHADEFORM_API_KEY
+# one-time: put your key in ~/.labagent/credentials (chmod 600), or alone in ~/.labagent/keys/shadeform_api_key, or export SHADEFORM_API_KEY
 #   [shadeform]
 #   <your api key>
 # one-time: make a key just for launches (kept apart from ~/.ssh) and add its public half to your Shadeform account

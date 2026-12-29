@@ -45,7 +45,9 @@ def test_clouds_json_says_what_each_cloud_can_do_and_never_shows_a_key(home, mon
     assert (doc["schema"], doc["status"]) == ("compute.clouds/1", "ok")
     sf = next(c for c in doc["clouds"] if c["id"] == "shadeform")
     assert sf["title"] == "Shadeform" and sf["capabilities"] == ["offers", "ssh_keys", "launch"]
-    assert sf["credentials"] == {"configured": True, "source": "environment", "env_var": "SHADEFORM_API_KEY", "file": sf["credentials"]["file"], "section": "shadeform"}
+    assert sf["credentials"] == {"configured": True, "source": "environment", "env_var": "SHADEFORM_API_KEY", "file": sf["credentials"]["file"], "section": "shadeform",
+                                 "key_file": sf["credentials"]["key_file"]}
+    assert sf["credentials"]["key_file"].endswith("keys/shadeform_api_key")
     assert "sk-secret-value-123" not in raw
 
 

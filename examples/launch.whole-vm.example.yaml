@@ -6,7 +6,7 @@
 #
 # Use it for one person or a demo that needs all of the GPU: a bigger model, fine-tuning, multi-GPU training.
 # For a class where each learner has a private slice, see launch.shadeform.example.yaml (mode: mig).
-# One-time: an API key in SHADEFORM_API_KEY, or under [shadeform] in ~/.labagent/credentials.
+# One-time: an API key in SHADEFORM_API_KEY, or under [shadeform] in ~/.labagent/credentials, or alone in ~/.labagent/keys/shadeform_api_key (chmod 600).
 # One-time: a key every cloud shares:  labagent ssh-key add --cloud all --name labagent
 description: One JupyterLab on the whole H100 VM (no MIG)
 kind: vm

@@ -204,8 +204,9 @@ class Auth:
                 raise ComputeError("`nebius iam get-access-token` gave no token: run `nebius profile list` and `nebius iam whoami` to see what is wrong")
             self._token, self._expires = tok, self._clock() + 11 * 3600
             return tok
-        raise ComputeError("no Nebius credentials: set NEBIUS_IAM_TOKEN (`nebius iam get-access-token`, valid 12 hours), or put a service account in "
-                           f"{service_account_path()}, or install and set up the `nebius` command line tool. Details: {credentials_path()}")
+        raise ComputeError("no Nebius credentials: set NEBIUS_IAM_TOKEN (`nebius iam get-access-token`, valid 12 hours), or put that token under [nebius] in "
+                           f"{credentials_path()} or in {keys_dir() / 'nebius_iam_token'}, or put a service account in "
+                           f"{service_account_path()}, or install and set up the `nebius` command line tool")
 
 
 def make_http(auth: Auth) -> Http:
@@ -233,6 +234,7 @@ class NebiusProvider(Provider):
     capabilities = ("offers", "launch")                # no "ssh_keys": there is no key list to read or add to
     env_var = "NEBIUS_IAM_TOKEN"
     key_file = "nebius_iam_token"                     # ~/.labagent/keys/nebius_iam_token holds just the token
+    key_section = "nebius"                            # nebius-devlab is the same account: one login for both
     auto_delete = False
     key_registry = False                              # the key goes into the VM at creation, not into the account
     vendor = VENDOR                                   # NebiusDevlabProvider changes these three: same project, same platforms, a container instead of a VM

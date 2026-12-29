@@ -16,7 +16,8 @@ You need Docker with Compose and Python 3. If the labagent CLI already works on 
 Open http://localhost:3000 and sign in as `admin@labagent.test` with that password.
 
 **What it takes from the CLI.** Only files under `~/.labagent`, and only these: `credentials` (the `[shadeform]`, `[lambda]`, ... keys),
-`keys/labagent_ed25519` and `.pub` (the launch key from `labagent compute ssh-key-add`), and `keys/lambda_api_key`, `keys/runpod_api_key`,
+`keys/labagent_ed25519` and `.pub` (the launch key from `labagent compute ssh-key-add`), and `keys/shadeform_api_key`, `keys/lambda_api_key`,
+`keys/runpod_api_key`, `keys/jarvislabs_api_key`,
 `keys/nebius_iam_token`, `keys/nebius_project_id`, `keys/nebius_service_account.json` (`docker/import-cli.py`). Nothing else in `~/.labagent`
 (other keys you keep there stay out), nothing from `~/.aws` or other folders, and nothing from your shell. They are copied into the volume at
 0600 on every `up`, so rerun `up` after changing a key; a file you delete is removed from the console too.

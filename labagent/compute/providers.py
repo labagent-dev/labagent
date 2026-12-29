@@ -144,7 +144,8 @@ class Provider:
     title = ""                              # what a person calls it
     capabilities: Tuple[str, ...] = ()      # any of: offers, ssh_keys, launch
     env_var = ""                            # where its API key may be set; the same key may also live in the credentials file
-    key_file = ""                           # optional: a file under ~/.labagent/keys/ that holds just the API key
+    key_file = ""                           # a file under ~/.labagent/keys/ that holds just the API key: <cloud>_api_key. Every cloud with an env_var has one
+    key_section = ""                        # its [section] in the credentials file, when that is not its id (nebius-devlab uses [nebius])
     auto_delete = True                      # does the cloud delete a host by itself after `hours`? False: only labagent can, so say so
     ssh_optional = False                    # has_ssh False but a key is installed when one is available (a Nebius Devlab)
     has_ssh = True                          # can you log in to what it rents? False: a container with only a web address (a Nebius Devlab)
@@ -160,6 +161,17 @@ class Provider:
     def extra_credentials(cls) -> Optional[str]:
         """Where else this cloud could get a login than env_var, the credentials file and key_file (a service account file, a command line tool). None: nowhere."""
         return None
+
+    def _key_places(self) -> str:
+        """The three places an API key is read from, in order. The same for every cloud, so no cloud can forget one."""
+        return f"{self.env_var}, [{self.key_section or self.id}] in {_shown(credentials_path())}, or the file {_shown(keys_dir() / self.key_file)}"
+
+    def _load_key(self, get_one: str = "") -> str:
+        """This cloud's API key, or an error that names every place it may be put. Fills self.warnings."""
+        key, self.warnings = read_secret(self.key_section or self.id, self.env_var, key_file=self.key_file)
+        if not key:
+            raise ComputeError(f"no {self.title} API key: set {self._key_places()}" + (f". Get one at {get_one}" if get_one else ""))
+        return key
 
     def offers(self, query: OfferQuery) -> List[Offer]:
         """Read only. Every shape that matches, cheapest first, one entry per region."""
@@ -299,16 +311,12 @@ class ShadeformProvider(Provider):
     title = "Shadeform"
     capabilities = ("offers", "ssh_keys", "launch")
     env_var = "SHADEFORM_API_KEY"
+    key_file = "shadeform_api_key"
 
     def __init__(self, api_key: Optional[str] = None, http: Optional[Http] = None):
         self.warnings: List[str] = []
         if http is None:
-            key = api_key
-            if not key:
-                key, self.warnings = read_secret("shadeform", "SHADEFORM_API_KEY")
-            if not key:
-                raise ComputeError(f"no Shadeform API key: set SHADEFORM_API_KEY or put it under [shadeform] in {credentials_path()}")
-            http = make_http(key)
+            http = make_http(api_key or self._load_key())
         self._http = http
 
     def _call(self, method: str, path: str, body: Optional[dict] = None) -> Any:
@@ -316,7 +324,7 @@ class ShadeformProvider(Provider):
             return self._http(method, path, body)
         except ApiError as e:
             if e.status in (401, 403):
-                raise ComputeError("Shadeform rejected the API key: check SHADEFORM_API_KEY or ~/.labagent/credentials")
+                raise ComputeError(f"Shadeform rejected the API key: check {self._key_places()}")
             raise
 
     @staticmethod
@@ -499,12 +507,13 @@ def catalog() -> List[Dict[str, Any]]:
         what = PROVIDERS[cid]
         env_var = getattr(what, "env_var", "")
         key_file = getattr(what, "key_file", "")
-        key, source, warnings = find_secret(cid, env_var, key_file=key_file) if env_var else (None, None, [])
+        section = getattr(what, "key_section", "") or cid
+        key, source, warnings = find_secret(section, env_var, key_file=key_file) if env_var else (None, None, [])
         if not key and hasattr(what, "extra_credentials"):
             extra = what.extra_credentials()
             if extra:
                 key, source = extra, extra
-        creds = {"configured": bool(key), "source": source, "env_var": env_var or None, "file": _shown(credentials_path()), "section": cid}
+        creds = {"configured": bool(key), "source": source, "env_var": env_var or None, "file": _shown(credentials_path()), "section": section}
         if key_file:
             creds["key_file"] = _shown(keys_dir() / key_file)
         if getattr(what, "cli", ""):
