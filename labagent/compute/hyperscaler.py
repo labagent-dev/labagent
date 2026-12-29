@@ -178,7 +178,7 @@ class HyperscalerProvider(Provider):
         region = spec.region or self.default_region()
         all_of_type = self.offers(OfferQuery(instance_type=spec.instance_type))
         if not all_of_type:
-            raise ComputeError(f"{self.title} lists no {spec.instance_type}. See what it has: labagent offer list --cloud {self.id}")
+            raise ComputeError(f"{self.title} lists no {spec.instance_type}. See what it has: labagent offers --cloud {self.id}")
         if not region:
             menu = "; ".join(f"{o.region} {o.instance_type} ${o.hourly_usd:.2f}/h" for o in all_of_type[:6])
             raise ComputeError(f"set region (or location) for {self.title}: it has no default region here. Cheapest {spec.instance_type}: {menu}")
@@ -186,7 +186,7 @@ class HyperscalerProvider(Provider):
         if not here:
             menu = "; ".join(f"{o.region} ${o.hourly_usd:.2f}/h" for o in all_of_type[:6])
             raise ComputeError(f"{self.title} lists no {spec.instance_type} in {region}. Where it does: {menu}. "
-                               f"See all: labagent offer list --cloud {self.id} --type {spec.instance_type}")
+                               f"See all: labagent offers --cloud {self.id} --type {spec.instance_type}")
         spec.region = here[0].region
         spec.instance_type = here[0].instance_type
         return here[0]

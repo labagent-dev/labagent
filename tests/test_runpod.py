@@ -331,5 +331,5 @@ def test_a_container_offer_points_at_the_container_kind_and_shows_no_mig_estimat
     got = prov().offers(OfferQuery(gpu_type="H100", region="EU-RO-1"))
     text = offers_text("runpod", got, len(got), False)
     assert not re.search(r"container\s+7\b", text)                                      # no MIG estimate in the LABS column
-    assert "labagent instance create <name> --cloud runpod --gpu" in text and "labs" not in text.split("Next")[1]
+    assert "labagent create <name> --cloud runpod --gpu" in text and "labs" not in text.split("Next")[1]
     assert "--kind" not in text and "ssh_key_id=<id>" not in text                           # the cloud picks the container kind

@@ -197,7 +197,7 @@ class LambdaProvider(Provider):
         menu = "; ".join(f"region={o.region} {o.instance_type} ${o.hourly_usd:.2f}/h" for o in offers[:5]) or "none available right now"
 
         def refuse(why: str) -> ComputeError:
-            return ComputeError(f"{why}. Available {spec.instance_type}: {menu}. See all: labagent offer list --cloud lambda --type {spec.instance_type}")
+            return ComputeError(f"{why}. Available {spec.instance_type}: {menu}. See all: labagent offers --cloud lambda --type {spec.instance_type}")
         if not spec.region:
             raise refuse("set region (or location, to let labagent pick the cheapest)")
         match = [o for o in offers if o.region == spec.region]

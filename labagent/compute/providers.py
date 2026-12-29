@@ -424,7 +424,7 @@ class ShadeformProvider(Provider):
         menu = "; ".join(f"vendor={o.vendor} region={o.region} ${o.hourly_usd:.2f}/h" for o in offers[:5]) or "none available right now"
 
         def refuse(why: str) -> ComputeError:
-            return ComputeError(f"{why}. Available {spec.instance_type}: {menu}. See all: labagent offer list --cloud {self.id} --type {spec.instance_type}")
+            return ComputeError(f"{why}. Available {spec.instance_type}: {menu}. See all: labagent offers --cloud {self.id} --type {spec.instance_type}")
         if not spec.vendor or not spec.region:
             raise refuse("set vendor and region")
         match = [o for o in offers if o.vendor.lower() == spec.vendor.lower() and o.region == spec.region]

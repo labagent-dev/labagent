@@ -1,5 +1,6 @@
-"""`labagent instance create|delete|list|show|kinds`: the flags, the local instance record, and the commands that were replaced. No network, no cloud."""
+"""`labagent create|delete|list|show|kinds`: the flags, the local instance record, and the commands that were replaced. No network, no cloud."""
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -159,7 +160,7 @@ def test_list_prints_a_table(capsys):
     assert cli.main(["instance", "list"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].split() == ["NAME", "KIND", "CLOUD", "GPU", "ELAPSED", "TTL", "REMAINING"]
-    row = {l.split()[0]: l.split() for l in lines[1:]}
+    row = {l.split()[0]: l.split() for l in lines[1:4]}
     assert row["demo2"][:4] == ["demo2", "vm", "runpod", "H100"] and row["demo2"][4] == "30m" and row["demo2"][5] == "1h30m"
     assert row["old"][3] == "H100" and row["old"][-1] == "expired"
     assert row["free"][4] == "3h05m" and row["free"][-1] == "-"
@@ -173,7 +174,7 @@ def test_list_shows_the_kind_defaults_when_the_create_did_not_set_them(capsys):
 
 
 def test_list_empty_and_json(capsys):
-    assert cli.main(["instance", "list"]) == 0 and "instance create NAME" in capsys.readouterr().out
+    assert cli.main(["instance", "list"]) == 0 and "labagent create NAME" in capsys.readouterr().out
     run("instance", "create", "j", "--cloud", "runpod", "--ttl", "1h")
     capsys.readouterr()
     assert cli.main(["instance", "list", "--json"]) == 0
@@ -187,7 +188,7 @@ def test_show_gives_the_record_and_the_kind_outputs(capsys):
     assert cli.main(["instance", "show", "s", "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["name"] == "s" and doc["kind"] == "vm" and doc["cloud"] == "runpod" and doc["outputs"] == {"host": "1.2.3.4"}
-    assert cli.main(["instance", "show", "nope"]) == 2 and "instance list" in capsys.readouterr().err
+    assert cli.main(["instance", "show", "nope"]) == 2 and "labagent list" in capsys.readouterr().err
 
 
 def test_kinds_lists_each_kind_and_its_clouds(capsys):
@@ -228,8 +229,8 @@ def test_a_cohort_that_is_too_long_or_not_one_line_is_refused(home, capsys, text
 # ---- 5. the commands that were replaced ----
 
 @pytest.mark.parametrize("old, new", [
-    ("launch", "instance create"), ("destroy", "instance delete"), ("status", "instance list"), ("packs", "instance kinds"),
-    ("compute", "offer list"), ("run", "create --job"), ("rag", "GPU instances only"), ("ask", "GPU instances only"),
+    ("launch", "labagent create"), ("destroy", "labagent delete"), ("status", "labagent list"), ("packs", "instance kinds"),
+    ("compute", "labagent offers"), ("run", "create --job"), ("rag", "GPU instances only"), ("ask", "GPU instances only"),
 ])
 def test_a_replaced_command_names_what_to_use_instead(capsys, old, new):
     assert cli.main([old, "x"]) == 2
@@ -237,10 +238,12 @@ def test_a_replaced_command_names_what_to_use_instead(capsys, old, new):
     assert f"`labagent {old}` was removed" in err and new in err
 
 
-def test_help_lists_only_the_resource_nouns(capsys):
-    with pytest.raises(SystemExit):
-        cli.main(["--help"])
-    assert "{instance,offer,cloud,ssh-key,host,mcp}" in capsys.readouterr().out
+def test_help_shows_the_six_commands_and_not_the_older_nouns(capsys):
+    for argv in ([], ["--help"], ["-h"], ["help"]):
+        assert cli.main(argv) == 0
+        out = capsys.readouterr().out
+        assert re.findall(r"^  labagent ([a-z-]+)", out, re.M) == ["offers", "create", "list", "audit", "delete", "mcp"]
+        assert "ssh-key" not in out and "labagent instance" not in out
 
 
 def test_app_flag_is_passed_on_and_app_none_refuses_jupyter_flags():

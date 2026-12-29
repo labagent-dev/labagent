@@ -435,8 +435,8 @@ def test_a_launch_on_lambda_logs_in_as_ubuntu_and_says_the_vm_is_not_deleted_for
     assert (out["ssh_key_id"], out["ssh_key_name"], out["ssh_key_fingerprint"], out["ssh_key_verified"]) == ("k1", "labagent-test", FP1, True)
     assert ssh.args[:3] == ("203.0.113.9", "ubuntu", 22)
     text = "\n".join(lines)
-    assert "NOT deleted by lambda" in text and "bills until you run `labagent instance delete t`" in text
-    assert "(lambda), deleted automatically" not in text and "NOT deleted automatically: it bills until you run: labagent instance delete t" in text
+    assert "NOT deleted by lambda" in text and "bills until you run `labagent delete t`" in text
+    assert "(lambda), deleted automatically" not in text and "NOT deleted automatically: it bills until you run: labagent delete t" in text
     assert api.instances["i1"]["body"]["firewall_rulesets"] == [{"id": "fw1"}] and api.terminated() == []
 
 

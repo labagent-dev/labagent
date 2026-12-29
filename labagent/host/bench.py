@@ -1,4 +1,4 @@
-"""`labagent host bench`: run a profile's steps on a GPU machine over ssh. Every step is a plain shell script, so --dry-run can show it.
+"""`labagent audit`: run a profile's steps on a GPU machine over ssh. Every step is a plain shell script, so --dry-run can show it.
 
 The machine is checked first and again at the end. One vLLM container is started, measured from inside and removed. The image and the model
 stay in Docker's storage, so a second run starts faster.
@@ -464,7 +464,7 @@ class Bench:
             self.facts = before["facts"]
             bad = [f"{c['id']}: {c['summary']}" for c in before["checks"] if c["status"] == "fail"]
             if bad and not self.force:
-                raise BenchError("the machine is not ready (see: labagent host check). " + ". ".join(bad))
+                raise BenchError("the machine is not ready (see: labagent audit). " + ". ".join(bad))
             for c in before["checks"]:
                 if c["status"] == "warn":
                     self.log(f"  warning: {c['id']}: {c['summary']}")
@@ -771,7 +771,7 @@ class Bench:
 
 def plan(profile: Dict[str, Any], record: bool = False) -> str:
     """Every command of the profile, for --dry-run. GPU counts and sudo are known only on the machine, so it shows 1 GPU and plain docker."""
-    parts = [("check (read only)", "# labagent/host/collect.sh: the same as `labagent host check`\n")]
+    parts = [("check (read only)", "# labagent/host/collect.sh: the same as `labagent audit`\n")]
     if record:
         parts.append(("metrics: start", metrics.start_script("docker")))
     for s in profile["steps"]:

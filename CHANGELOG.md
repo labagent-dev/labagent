@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Six short commands: `offers [GPU]`, `create FILE`, `list [NAME]`, `audit [TARGET]`, `delete NAME`, `mcp`. Each gives its whole answer without more flags: `list` shows the ssh command,
+  price and end time, and `audit` is the machine check and the security check in one, read only. `audit --profile NAME|FILE` runs a load test and asks first (`--yes` skips that).
+  The older commands (`instance create`, `offer list`, `host bench` ...) keep working. A mistake is answered in one line. [A prompt](docs/claude-prompt.md) for Claude to write the YAML file.
+
 - `host bench` works with the driver the machine has. With R525 to R575 it uses the vLLM image for CUDA 12 instead of failing with "unsatisfied condition: cuda>=13.2",
   and GeForce cards are no longer refused by the image's own list of cards. `host check` no longer warns about these drivers.
 - The security step of `host bench` says `fix` only for a hole that lets someone take the machine over. Older versions and waiting updates are now one quiet line,

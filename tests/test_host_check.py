@@ -1,4 +1,4 @@
-"""`labagent host check`. The real collect.sh is run by bash against a made-up Linux machine (a folder for /sys, /proc and /etc, and stub commands),
+"""`labagent audit`. The real collect.sh is run by bash against a made-up Linux machine (a folder for /sys, /proc and /etc, and stub commands),
 through the same runner interface ssh uses. Nothing here logs in anywhere."""
 import json
 import os

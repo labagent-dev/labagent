@@ -163,7 +163,7 @@ def test_launch_on_nebius_makes_one_devlab_with_one_jupyter_and_reports_its_url_
     assert row[0]["url"] == "https://aidevlab-1.devlab.example.nebius.cloud"
     text = "\n".join(lines)
     assert f"URL       {row[0]['url']}" in text and f"Password  {token}" in text and "No ssh address" in text and "sign in to Nebius" in text
-    assert "instance delete t" in text and "NOT deleted automatically" in text
+    assert "labagent delete t" in text and "NOT deleted automatically" in text
     assert state_path("gpu-notebooks-container", "t").read_text().count(token) == 0
 
 
@@ -239,7 +239,7 @@ def test_the_offers_hint_for_a_container_names_only_settings_the_container_kind_
     from labagent import kinds as registry
     o = prov(FakeDevlabs()).offers(OfferQuery(gpu_type="H100"))
     text = compute_cli.offers_text("nebius-devlab", o, len(o), False)
-    line = next(l for l in text.splitlines() if l.strip().startswith("labagent instance create"))
+    line = next(l for l in text.splitlines() if l.strip().startswith("labagent create"))
     known = {p.name for p in registry.get("container").params}
     given = {kv.split("=", 1)[0] for kv in line.split("--param ")[1:]}
     assert given <= known and "labs" not in line and "one JupyterLab" in text

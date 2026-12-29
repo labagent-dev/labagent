@@ -1,16 +1,17 @@
 # Check a GPU machine before you benchmark on it
 
-`labagent host check` logs in to a GPU machine over ssh, reads its state and says whether it is ready to benchmark. It works on any Linux machine you can log in to, whoever rented it. It installs nothing, starts no container and changes no setting there.
+`labagent audit` logs in to a GPU machine over ssh, reads its state and says whether it is ready to benchmark. It works on any Linux machine you can log in to, whoever rented it. It also looks for open ports and known critical holes. It installs nothing, starts no container and changes no setting there.
 
 ```bash
-labagent host check ubuntu@203.0.113.7                 # any machine
-labagent host check demo                               # an instance labagent created, by name
-labagent host check ubuntu@203.0.113.7 --speed         # also time an 8 second download from huggingface.co (nothing is kept)
-labagent host check ubuntu@203.0.113.7 --json --output host.json
+labagent audit ubuntu@203.0.113.7                 # any machine
+labagent audit demo                               # an instance labagent created, by name
+labagent audit ubuntu@203.0.113.7 --speed         # also time an 8 second download from huggingface.co (nothing is kept)
+labagent audit ubuntu@203.0.113.7 --json --output host.json
 ```
 
 | Check | What it reads |
 |---|---|
+| `security` | Open ports, logins and known critical holes, below the checks |
 | `system` | OS, kernel, CPUs, RAM, a pending reboot, whether this is a container |
 | `gpus` | GPUs on the PCI bus against GPUs in `nvidia-smi`. The GPU model is known even with no driver |
 | `driver` | Version and kernel module type. Grace Hopper and Blackwell GPUs (B200, B300, RTX 50) work only with NVIDIA's open module |

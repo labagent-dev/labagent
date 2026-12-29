@@ -1,14 +1,14 @@
 """labagent: rent GPU instances with JupyterLab on them, from several clouds. Every verb belongs to the resource it acts on.
 
-    labagent instance create NAME --cloud shadeform --gpu H100 --ttl 2h                              (a GPU VM and its ssh command)
-    labagent instance create NAME --cloud shadeform --gpu H100 --app jupyter --notebooks 7 --ttl 2h  (and 7 JupyterLabs)
-    labagent instance list | show NAME | delete NAME | kinds
-    labagent instance delete --all | --expired [--cloud CLOUD] [--cohort NAME] [--apply]       (a dry run without --apply)
-    labagent offer list --gpu H100 --gpus 8
-    labagent cloud list
+    labagent create NAME --cloud shadeform --gpu H100 --ttl 2h                              (a GPU VM and its ssh command)
+    labagent create NAME --cloud shadeform --gpu H100 --app jupyter --notebooks 7 --ttl 2h  (and 7 JupyterLabs)
+    labagent list | show NAME | delete NAME | kinds
+    labagent delete --all | --expired [--cloud CLOUD] [--cohort NAME] [--apply]       (a dry run without --apply)
+    labagent offers --gpu H100 --gpus 8
+    labagent offers
     labagent ssh-key list --cloud lambda | add --cloud all --name labagent
-    labagent host check ubuntu@ADDRESS      (is a GPU machine ready to benchmark? Changes nothing on it)
-    labagent host bench ubuntu@ADDRESS --profile qwen3-8b      (measure it: diagnostics, then a model with vLLM)
+    labagent audit ubuntu@ADDRESS      (is a GPU machine ready to benchmark? Changes nothing on it)
+    labagent audit ubuntu@ADDRESS --profile qwen3-8b      (measure it: diagnostics, then a model with vLLM)
     labagent mcp
 
 stdout carries only the result (a table, or JSON with --json or when piped); progress and errors go to stderr.
@@ -27,9 +27,9 @@ from .envelope import Envelope
 
 # Commands of earlier releases, and what replaced them. Running one says so instead of a bare "invalid choice".
 REPLACED = {
-    "launch": "labagent instance create NAME ...", "destroy": "labagent instance delete NAME", "status": "labagent instance list",
-    "packs": "labagent instance kinds", "compute": "labagent offer list, labagent cloud list, labagent ssh-key list | add",
-    "run": "labagent instance create --job FILE (or delete --job FILE)", "commands": "labagent --help",
+    "launch": "labagent create NAME ...", "destroy": "labagent delete NAME", "status": "labagent list",
+    "packs": "labagent instance kinds", "compute": "labagent offers",
+    "run": "labagent create --job FILE (or delete --job FILE)", "commands": "labagent --help",
     "rag": None, "dataset": None, "bootstrap-path": None, "ask": None,
 }
 
@@ -100,7 +100,7 @@ def _delete_target(name: str, given: Dict[str, Any], kind_id: Optional[str] = No
         kind = kinds.get(kind_id)
     if kind is None:
         raise ValueError(f"no instance named {name!r} was created from this machine. If it was made elsewhere, say what it is: "
-                         f"labagent instance delete {name} --kind vm --cloud CLOUD")
+                         f"labagent delete {name} --kind vm --cloud CLOUD")
     if "instance_type" in given or "gpu" in given:
         saved.pop("gpu", None)
     if "hours" in given or "ttl" in given:
@@ -136,7 +136,7 @@ def _same_machine(kind, old_kind, name: str, saved: Dict[str, Any], now: Dict[st
         return                                              # nothing rented yet: the new settings simply apply
     if old_kind and old_kind.id != kind.id:
         raise ValueError(f"instance {name} already exists as a {old_kind.id} instance, not {kind.id}. "
-                         f"To replace it, delete it first: labagent instance delete {name}, or use another name")
+                         f"To replace it, delete it first: labagent delete {name}, or use another name")
 
     def same(k: str, a: Any, b: Any) -> bool:
         if k == "ttl":
@@ -160,7 +160,7 @@ def _same_machine(kind, old_kind, name: str, saved: Dict[str, Any], now: Dict[st
     if changed:
         what = ", ".join(f"{k}={old} (this run: {new})" for k, (old, new) in changed.items())
         raise ValueError(f"instance {name} already exists with {what}. A rerun resumes the same machine and cannot change it. "
-                         f"To get the new one, delete it first: labagent instance delete {name}, or use another name")
+                         f"To get the new one, delete it first: labagent delete {name}, or use another name")
 
 
 def _instance_run(args) -> int:
@@ -365,8 +365,30 @@ def _instance_list(args) -> int:
     if args.json or args.output:
         _write({"instances": items}, args.output)
     else:
-        print(instances.table(items))
+        print(instances.table(items) + _reach(items))
     return 0
+
+
+def _reach(items) -> str:
+    """Under the table: how to log in to each machine, what it costs and when it ends."""
+    from . import kinds
+    from .engine import load_state
+    out = []
+    for i in items:
+        kind = kinds.all_kinds().get(i["kind"] or "")
+        if not kind:
+            continue
+        facts = kind.outputs(load_state(kind.store, i["name"]))
+        ssh = facts.get("ssh_command")
+        if not ssh and facts.get("ip"):
+            port = facts.get("ssh_port")
+            ssh = "ssh " + (f"-p {port} " if port and int(port) != 22 else "") + f"{facts.get('ssh_user') or 'root'}@{facts['ip']}"
+        cents = facts.get("hourly_cents")
+        rows = [("login", ssh), ("open", facts.get("url") or facts.get("base_url")), ("price", f"${cents / 100:.2f} per hour" if isinstance(cents, (int, float)) else None),
+                ("ends", facts.get("expires_utc"))]
+        lines = [f"  {k:7}{v}" for k, v in rows if v]
+        out += ["", i["name"]] + (lines or ["  no address yet: the create did not finish. Run it again, or delete it"])
+    return "\n".join([""] + out + ["", "Check one: labagent audit NAME    Delete one: labagent delete NAME"]) if items else ""
 
 
 def _instance_show(args) -> int:
@@ -380,7 +402,7 @@ def _instance_show(args) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     if kind is None:
-        print(f"error: no instance named {args.name!r} was created from this machine. See them: labagent instance list", file=sys.stderr)
+        print(f"error: no instance named {args.name!r} was created from this machine. See them: labagent list", file=sys.stderr)
         return 2
     row = next((r for r in instances.rows(defaults=_defaults()) if r["name"] == args.name), None) if entry else None
     facts = kind.outputs(load_state(kind.store, args.name))
@@ -415,7 +437,7 @@ def _finish(console, env, kind_id: str, action: str, name: str, dry_run: bool, s
         head = f"step {failed['step']} failed" if failed.get("step") else f"{action} stopped before any step ran"
         lines = [s(head, "red", "bold")] + [s(t, "red") for t in textwrap.wrap(text, max(console.width - 6, 30))]
         lines += ["", s("Run the same command again to resume where it stopped, or remove what was created:", "gray"),
-                  s(f"labagent instance delete {name}", "cyan")]
+                  s(f"labagent delete {name}", "cyan")]
         console.card("Failed", lines, "red")
     elif dry_run:
         console.line()
@@ -438,8 +460,15 @@ def _add_run_flags(p, verb: str) -> None:
     p.add_argument("-v", "--verbose", action="store_true", help="Show every detail line while the steps run. Quiet by default on a terminal")
 
 
+class _Parser(argparse.ArgumentParser):
+    """One line that says what is wrong, not a page of flags."""
+
+    def error(self, message: str):
+        self.exit(2, f"error: {message}\nHelp: labagent --help\n")
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="labagent", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = _Parser(prog="labagent", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="noun", required=True, metavar="{instance,offer,cloud,ssh-key,host,mcp}")
 
@@ -450,7 +479,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("-f", "--file", metavar="FILE", help="YAML instance file with kind, name, cohort and params. Flags win over it")
     c.add_argument("--kind", help="vm (one JupyterLab per GPU slice, on a VM) or container (the cloud's own JupyterLab). Default: the cloud decides")
     c.add_argument("--cloud", metavar="CLOUD", help="shadeform, lambda, nebius, jarvislabs, aws, azure, gcp (vm); runpod, nebius-devlab (container); auto = cheapest with a key (never aws, azure or gcp)")
-    c.add_argument("--gpu", metavar="SHAPE", help="GPU shape, e.g. H100 or H100x8 (see: labagent offer list)")
+    c.add_argument("--gpu", metavar="SHAPE", help="GPU shape, e.g. H100 or H100x8 (see: labagent offers)")
     c.add_argument("--notebooks", type=int, metavar="N", help="How many JupyterLabs (vm: default one per MIG slice)")
     c.add_argument("--mode", choices=("mig", "whole", "shared"), help="vm only: how JupyterLab gets the GPU. mig = one JupyterLab per MIG slice (default); whole = one on the whole VM; "
                                                                       "shared = several share a GPU with no isolation")
@@ -461,12 +490,12 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--cohort", metavar="NAME", help="The group this machine is for. Only recorded (instance list --json), for a console")
     _add_run_flags(c, "create")
     d = iv.add_parser("delete", help="Delete an instance and everything on it. Cannot be undone")
-    d.add_argument("name", nargs="?", help="The instance name (see: labagent instance list)")
+    d.add_argument("name", nargs="?", help="The instance name (see: labagent list)")
     d.add_argument("--kind", help="Only for an instance not created from this machine: vm or container")
     d.add_argument("--cloud", metavar="CLOUD", help="With NAME: only for an instance not created from this machine, where it runs. "
                                                     "With --all or --expired: only the instances on this cloud")
     many = d.add_mutually_exclusive_group()
-    many.add_argument("--all", action="store_true", help="Every instance created from this machine (see: labagent instance list). A dry run unless --apply")
+    many.add_argument("--all", action="store_true", help="Every instance created from this machine (see: labagent list). A dry run unless --apply")
     many.add_argument("--expired", action="store_true", help="Every instance created from this machine whose --ttl has run out (on any cloud). A dry run unless --apply")
     d.add_argument("--cohort", metavar="NAME", help="With --all or --expired: only the instances created with this --cohort")
     d.add_argument("--grace", metavar="DURATION", default="10m", help="With --expired: how long past its TTL an instance must be (default 10m)")
@@ -498,7 +527,14 @@ def main(argv=None) -> int:
         print(f"error: `labagent {argv[0]}` was removed. " + (f"Use: {new}" if new else "labagent now manages GPU instances only: see labagent --help"),
               file=sys.stderr)
         return 2
-    args = parser().parse_args(argv)
+    if argv[:1] == ["audit"]:
+        from .host import cli as host_cli
+        return host_cli.run_audit(argv[1:])
+    from . import short
+    expanded = short.expand(argv)
+    if isinstance(expanded, int):
+        return expanded
+    args = parser().parse_args(expanded)
     if args.noun == "mcp":
         from . import mcp_server
         return mcp_server.run(args)
@@ -527,7 +563,7 @@ def main(argv=None) -> int:
             return 2
         return _instance_job(args)
     if args.verb == "delete" and not args.name:
-        print("error: which instance? labagent instance delete NAME, or --all / --expired (see: labagent instance list)", file=sys.stderr)
+        print("error: which instance? labagent delete NAME, or --all / --expired (see: labagent list)", file=sys.stderr)
         return 2
     return _instance_run(args)
 

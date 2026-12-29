@@ -1,9 +1,9 @@
-"""`labagent cloud list`, `offer list`, `ssh-key list | add`: what can be rented right now, from whom, and what to give `instance create`.
+"""`labagent offers`, `offer list`, `ssh-key list | add`: what can be rented right now, from whom, and what to give `instance create`.
 Everything is read only except `ssh-key add`, which adds one PUBLIC key to your cloud account (free, and you can delete it there).
 
-    labagent cloud list                                       which clouds are wired in, and whether their key is set
-    labagent offer list --cloud shadeform --gpu H100          a table, cheapest first
-    labagent offer list --cloud shadeform --gpu H100 --json   the same as JSON, for a console or script
+    labagent offers                                       which clouds are wired in, and whether their key is set
+    labagent offers --cloud shadeform --gpu H100          a table, cheapest first
+    labagent offers --cloud shadeform --gpu H100 --json   the same as JSON, for a console or script
     labagent ssh-key list --cloud shadeform                   the ssh_key_id values you can use, with each key's fingerprint
     labagent ssh-key add --cloud all --name NAME              make ONE key for instances (once) and add its public half to every cloud
 
@@ -157,11 +157,11 @@ def offers_text(cloud: str, offers: List[Offer], total: int, show_all: bool, s: 
         flags += "".join(f" --param {shlex.quote(f'{k}={_clean(v)}')}" for k, v in p.items() if k not in first_class)   # it is pasted into a shell
         if first.kind == "container":
             lines.append("\nNext, for the first available row (a container: no Docker or MIG, so one JupyterLab on the whole GPU):\n  "
-                         + s(f"labagent instance create <name> {flags}", "cyan"))
+                         + s(f"labagent create <name> {flags}", "cyan"))
         else:
             pick = " (pick an os above)" if first.os_options else ""
             lines.append(f"\nNext, for the first available row you can launch{pick}:\n  "
-                         + s(f"labagent instance create <name> {flags}" + (" --param os=<image>" if first.os_options else ""), "cyan"))
+                         + s(f"labagent create <name> {flags}" + (" --param os=<image>" if first.os_options else ""), "cyan"))
         if first.kind != "container":
             lines.append("A VM can be split into MIG slices, one JupyterLab each (the default, --mode mig), or give one JupyterLab the whole VM: add --mode whole.")
     lines.append(s("LABS = MIG slices at the smallest size, an estimate; - means unknown. Capacity changes within minutes.", "gray"))
@@ -185,7 +185,7 @@ def clouds_text(clouds: List[Dict[str, Any]], s: Optional[Style] = None, dot: st
     rows = []
     for c in clouds:
         cred = c["credentials"]
-        where = f"{cred['env_var']} or [{cred['section']}] in {cred['file']}" + (f" or put it in {cred['key_file']}" if cred.get("key_file") else "")
+        where = f"{cred.get('env_var')} or [{cred.get('section')}] in {cred.get('file')}" + (f" or put it in {cred['key_file']}" if cred.get("key_file") else "")
         missing = f"missing: set {where}" if cred.get("env_var") else f"missing: install the `{cred.get('cli') or c['id']}` command line tool and log in"
         key = f"set ({cred['source']})" if cred["configured"] else missing
         rows.append([_clean(c["id"]), _clean(c["title"]), _clean(", ".join(x.replace("_", "-") for x in c["capabilities"])) or "-", _clean(key)])
@@ -197,7 +197,7 @@ def clouds_text(clouds: List[Dict[str, Any]], s: Optional[Style] = None, dot: st
 def add_parsers(sub) -> None:
     """Three resources, each with its own verbs: `cloud list`, `offer list`, `ssh-key list | add`."""
     colour = dict(choices=("auto", "always", "never"), default="auto", help="Colour the table: auto = only on a terminal, never with NO_COLOR set")
-    cloud = dict(metavar="CLOUD", help="Whose API to ask. Required: see `labagent cloud list`")
+    cloud = dict(metavar="CLOUD", help="Whose API to ask. Required: see `labagent offers`")
 
     cl = sub.add_parser("cloud", help="The clouds this install can rent from").add_subparsers(dest="verb", required=True, metavar="{list}")
     k = cl.add_parser("list", help="Which clouds this install can talk to, and whether each one's API key is set")
@@ -243,7 +243,7 @@ def add_parsers(sub) -> None:
 
 def _provider(args) -> providers.Provider:
     if not getattr(args, "cloud", None):
-        raise ComputeError(f"--cloud is required. Available: {', '.join(sorted(providers.PROVIDERS))}. See them with: labagent cloud list")
+        raise ComputeError(f"--cloud is required. Available: {', '.join(sorted(providers.PROVIDERS))}. See them with: labagent offers")
     return providers.make(args.cloud)
 
 
@@ -311,8 +311,10 @@ def _offers_everywhere(args, query: OfferQuery, s: Style, dot: str):
     named_only = sorted(c for c, k in providers.PROVIDERS.items() if not getattr(k, "auto_pick", True))      # aws, azure, gcp: list them with --cloud
     configured = [c for c in providers.catalog() if c["credentials"]["configured"] and "offers" in c["capabilities"] and c["id"] not in named_only]
     if not configured:
+        if not args.json:
+            print(clouds_text(providers.catalog(), s, dot) + "\n", file=sys.stderr)
         raise ComputeError(f"no cloud has an API key set, so there is nothing to search. Available: {', '.join(sorted(providers.PROVIDERS))}. "
-                           "Set a key (see: labagent cloud list) or name one with --cloud")
+                           "Put a key in ~/.labagent/keys/CLOUD_api_key, or name a cloud with --cloud")
     rows: List[Any] = []
     warnings: List[str] = []
     searched: List[str] = []
@@ -375,7 +377,7 @@ def _key_add_all(args, s: Style):
     path = os.path.expanduser(args.file or keyfiles.default_key_file())
     configured = [c for c in providers.catalog() if c["credentials"]["configured"] and "ssh_keys" in c["capabilities"]]
     if not configured:
-        raise ComputeError("no cloud has an API key set, so there is nowhere to add the key. See: labagent cloud list")
+        raise ComputeError("no cloud has an API key set, so there is nowhere to add the key. See: labagent offers")
     public, made = keyfiles.ensure_key(path, name)
     fingerprint = providers.fingerprint_of(public)
     rows: List[Dict[str, Any]] = []

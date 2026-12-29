@@ -494,7 +494,7 @@ def test_a_launch_on_nebius_installs_the_key_at_creation_logs_in_as_ubuntu_and_s
     assert (out["ssh_key_id"], out["ssh_key_name"], out["ssh_key_fingerprint"], out["ssh_key_verified"]) == ("", "installed at creation", FP1, True)
     assert ssh.args[:3] == ("203.0.113.9", "ubuntu", 22)
     text = "\n".join(lines)
-    assert "NOT deleted by nebius" in text and "bills until you run `labagent instance delete t`" in text
+    assert "NOT deleted by nebius" in text and "bills until you run `labagent delete t`" in text
     assert json.dumps(" ".join(PUB1.split()[:3])) in api.creates()[0][2]["spec"]["cloudInitUserData"] and api.deleted() == []
     assert load_state("gpu-notebooks", "t")["ssh_public_key"] == PUB1                                  # a public key is not a secret, and a rerun asks for the same one
 

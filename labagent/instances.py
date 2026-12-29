@@ -1,4 +1,4 @@
-"""Local record of what `labagent instance create` started, so `instance delete NAME` and `instance list` need no memory from you.
+"""Local record of what `labagent create` started, so `instance delete NAME` and `instance list` need no memory from you.
 
 `~/.labagent/instances.json` (or `$LABAGENT_HOME/instances.json`), mode 0600, keyed by the instance name:
 
@@ -156,7 +156,7 @@ def select(items: List[Dict[str, Any]], expired: bool = False, cloud: Optional[s
 
 def table(items: List[Dict[str, Any]]) -> str:
     if not items:
-        return "No instances recorded. Create one: labagent instance create NAME --cloud CLOUD --gpu H100"
+        return "No instances recorded. Create one: labagent create NAME --cloud CLOUD --gpu H100"
     head = ("NAME", "KIND", "CLOUD", "GPU", "ELAPSED", "TTL REMAINING")
     body = []
     for i in items:

@@ -1,4 +1,4 @@
-"""`labagent host bench`. The real scripts are run by bash on the made-up machine of test_host_check.py, with a stub docker. No GPU, no network."""
+"""`labagent audit`. The real scripts are run by bash on the made-up machine of test_host_check.py, with a stub docker. No GPU, no network."""
 import io
 import json
 import os
@@ -161,7 +161,7 @@ def test_a_full_run_on_one_a6000_writes_a_result_and_a_report(m, tmp_path, capsy
     assert top["slug"] == "qwen3-8b-on-rtx-a6000-example-cloud" and top["gpu"] == "RTX A6000" and top["provider"] == "Example Cloud"
     assert "40 output tokens per second with 1 user, first token in 90 ms, $3.681 per million" in top["description"]
     assert top["draft"] is True and top["draft_reason"] == "fewer than 3 repeats"
-    assert "labagent host bench user@address --profile qwen3-8b --param vllm.concurrency=1 --param vllm.repeats=2" in md
+    assert "labagent audit user@address --profile qwen3-8b --param vllm.concurrency=1 --param vllm.repeats=2" in md
     shown = capsys.readouterr().out
     assert "Passed" in shown and "$/1M out" in shown and "3.681" in shown and "Example Cloud" in shown
     assert "|--" not in shown and "**" not in shown and "sha256" not in shown      # a table for people, not Markdown

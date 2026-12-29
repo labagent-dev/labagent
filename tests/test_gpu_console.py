@@ -97,7 +97,7 @@ def test_nothing_available_in_the_area_is_a_plain_message_and_creates_nothing(ho
     api = Api()
     env = launch(api, given=params(instance_type="RTX5090", mode="shared", labs=2, location="north-america"))
     assert env.status == "failed" and api.creates() == []
-    assert "no RTX5090 is available in North America right now" in env.error and "labagent offer list --cloud shadeform --type RTX5090" in env.error
+    assert "no RTX5090 is available in North America right now" in env.error and "labagent offers --cloud shadeform --type RTX5090" in env.error
 
 
 def test_a_rerun_uses_the_same_machine_and_creates_nothing_twice(home):

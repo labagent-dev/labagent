@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# labagent host check: runs ON the GPU machine, over ssh, from stdin. READ ONLY: it installs nothing, writes no file, starts no container
+# labagent audit: runs ON the GPU machine, over ssh, from stdin. READ ONLY: it installs nothing, writes no file, starts no container
 # and changes no setting. It only prints facts. What they mean is decided in check.py.
 #
 # Output: one "@@ name" line per section, the text, then "@@rc N". The last line is "@@ done": without it the run was cut short.

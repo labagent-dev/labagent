@@ -8,9 +8,9 @@
       region: paris-france-1
       hours: 6
 
-`labagent instance create -f file.yaml` uses it. Flags on the command line win over the file. `delete` needs only the name.
+`labagent create file.yaml` uses it. Flags on the command line win over the file. `delete` needs only the name.
 
-`cohort: "Fall workshop"` (optional) names the group the machine is for. labagent only records it (`labagent instance list --json`,
+`cohort: "Fall workshop"` (optional) names the group the machine is for. labagent only records it (`labagent list --json`,
 instances.json); a console that reads that record can attach the machine to it. It changes nothing about what is created.
 
 A file behaves exactly like the same `--param key=value` flags, because every value becomes the string the command line would

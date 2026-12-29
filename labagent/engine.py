@@ -1,4 +1,4 @@
-"""The step engine behind `labagent instance create` and `delete`: an instance kind declares ordered steps, the runner executes them
+"""The step engine behind `labagent create` and `delete`: an instance kind declares ordered steps, the runner executes them
 idempotently and returns an Envelope.
 
 Rules that keep it safe to re-run:
@@ -53,7 +53,7 @@ class Step:
 
 
 class Kind:
-    """A kind of instance: what `labagent instance create --kind ID` builds. `store` names its state folder and its tag in the cloud, and never
+    """A kind of instance: what `labagent create --kind ID` builds. `store` names its state folder and its tag in the cloud, and never
     changes: an instance launched by an earlier release is found by it."""
     id: str = ""
     store: str = ""

@@ -369,7 +369,7 @@ def text(doc: Dict[str, Any], con: Any) -> str:
     return "\n".join(out + [""])
 
 
-def security_text(found: List[Dict[str, Any]], verdict: str, con: Any) -> str:
+def security_text(found: List[Dict[str, Any]], verdict: str, con: Any, saved: bool = True) -> str:
     """The private findings, for your terminal only."""
     s, width = con.s, min(max(con.width, 60), 110)
     out = [s("Security", "bold") + f"  {verdict}" + s("  (private)", "gray")]
@@ -383,7 +383,7 @@ def security_text(found: List[Dict[str, Any]], verdict: str, con: Any) -> str:
             out += [s(x, "cyan") for x in _wrapped(" " * len(lead) + "fix: " + f["fix"], len(lead) + 5, width + len(lead))]
     older = [f["id"] for f in found if f["status"] == "note"]
     if older:                                                   # one quiet line: an old version is normal, and the details are in the file
-        out += [s(x, "gray") for x in _wrapped(f"  Newer versions exist for: {', '.join(older)}. Not needed for this test, details in security.md", 2, width)]
+        out += [s(x, "gray") for x in _wrapped(f"  Newer versions exist for: {', '.join(older)}. {'Not needed for this test, details in security.md' if saved else 'Optional'}", 2, width)]
     return "\n".join(out + [""])
 
 

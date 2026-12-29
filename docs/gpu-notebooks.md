@@ -1,6 +1,6 @@
 # GPU instances: one JupyterLab per GPU slice (kind `vm`), or the cloud's own (kind `container`)
 
-By default `labagent instance create` rents a GPU VM and prints its ssh command: nothing is installed on it. Add `--app jupyter` (in a file, `app: jupyter`) and it also splits each GPU into NVIDIA MIG slices and gives every slice its own Docker container with JupyterLab, then prints a URL and a login for every lab. `--mode` and `--notebooks` apply only with `--app jupyter`. An H100 gives 7 isolated labs and an 8-GPU box 56: one per person on a team, in a class or at a hackathon.
+By default `labagent create` rents a GPU VM and prints its ssh command: nothing is installed on it. Add `--app jupyter` (in a file, `app: jupyter`) and it also splits each GPU into NVIDIA MIG slices and gives every slice its own Docker container with JupyterLab, then prints a URL and a login for every lab. `--mode` and `--notebooks` apply only with `--app jupyter`. An H100 gives 7 isolated labs and an 8-GPU box 56: one per person on a team, in a class or at a hackathon.
 
 ```bash
 # one-time: put your key in ~/.labagent/credentials (chmod 600), or alone in ~/.labagent/keys/shadeform_api_key, or export SHADEFORM_API_KEY
@@ -8,28 +8,28 @@ By default `labagent instance create` rents a GPU VM and prints its ssh command:
 #   <your api key>
 # one-time: make a key just for launches (kept apart from ~/.ssh) and add its public half to your Shadeform account
 labagent ssh-key add --cloud all --name labagent             # ONE key for every cloud that has an API key set
-labagent instance create nvidia-h100-hackathon --app jupyter --dry-run
-labagent instance create nvidia-h100-hackathon --app jupyter \
+labagent create nvidia-h100-hackathon --app jupyter --dry-run
+labagent create nvidia-h100-hackathon --app jupyter \
     --cloud shadeform --param vendor=scaleway --param region=paris-france-1 \
     --param os=ubuntu24.04_cuda13.0_shade_os
-labagent instance delete nvidia-h100-hackathon
+labagent delete nvidia-h100-hackathon
 ```
 
-On Lambda Cloud instead (key in `LAMBDA_API_KEY`, `~/.labagent/credentials` under `[lambda]`, or `~/.labagent/keys/lambda_api_key`; see [compute.md](compute.md#lambda)): `--cloud lambda --param region=us-west-3`, or `--param location=north-america` to take the cheapest. **Lambda never deletes a VM for you:** it bills until `labagent instance delete`.
+On Lambda Cloud instead (key in `LAMBDA_API_KEY`, `~/.labagent/credentials` under `[lambda]`, or `~/.labagent/keys/lambda_api_key`; see [compute.md](compute.md#lambda)): `--cloud lambda --param region=us-west-3`, or `--param location=north-america` to take the cheapest. **Lambda never deletes a VM for you:** it bills until `labagent delete`.
 
 On Nebius (a project of yours in one region, `NEBIUS_PROJECT_ID`, and a token, a service account or the `nebius` CLI; see [compute.md](compute.md#nebius)): `--cloud nebius` (the region is the project's). **Nebius never deletes a VM for you either**, and there is no SSH key list: the key is installed on the VM at creation from your private key file.
 
-The same run from a file ([instance files](launch-files.md)): `labagent instance create -f hackathon.yaml`, and `labagent instance delete <its name>` to stop it.
+The same run from a file ([instance files](launch-files.md)): `labagent create hackathon.yaml`, and `labagent delete <its name>` to stop it.
 
 Leave `vendor` and `region` out and the launch stops with the five cheapest available offers for your `instance_type`. Or set `location` instead (`any`, `europe`, `north-america`, `asia-pacific`) and labagent picks the cheapest available machine of that `instance_type` there, with the newest CUDA image. It keeps that pick in the instance's state, so a rerun never switches machine.
 
 ## See what is available first
 
-`labagent offer list --cloud shadeform --gpu H100` shows what you can launch right now, cheapest first, and what to type. `labagent ssh-key list --cloud shadeform` shows the `ssh_key_id` values. Both are read only. Commands, filters and the JSON for a console are in [compute.md](compute.md).
+`labagent offers --cloud shadeform --gpu H100` shows what you can launch right now, cheapest first, and what to type. `labagent ssh-key list --cloud shadeform` shows the `ssh_key_id` values. Both are read only. Commands, filters and the JSON for a console are in [compute.md](compute.md).
 
 ```bash
-labagent offer list --cloud shadeform --gpu H100
-labagent offer list --cloud shadeform --gpu H100 --gpus 8 --all       # eight-GPU boxes, including the sold-out ones
+labagent offers --cloud shadeform --gpu H100
+labagent offers --cloud shadeform --gpu H100 --gpus 8 --all       # eight-GPU boxes, including the sold-out ones
 labagent ssh-key list --cloud shadeform
 ```
 
@@ -46,7 +46,7 @@ On a VM (kind `vm`) pick how the GPUs are used with `--mode` (the same as `--par
 | `shared` | Several labs share a GPU with no isolation (GPUs without MIG, such as the RTX 5090) | Small groups on a card that cannot be split |
 
 ```bash
-labagent instance create solo --cloud shadeform --gpu H100 --app jupyter --mode whole --param vendor=<vendor> --param region=<region>
+labagent create solo --cloud shadeform --gpu H100 --app jupyter --mode whole --param vendor=<vendor> --param region=<region>
 ```
 
 `whole` is always one lab: `labs` must be left out or 1. MIG is left off (a VM that has it on is refused), and it works on GPUs without MIG too. `offer list` prints this choice under each VM launch hint. Containers (RunPod, Nebius Devlab) are always one JupyterLab on the whole GPU, see below. Not yet run on a real VM: the `whole` mode is covered by tests with a fake VM only.
@@ -109,22 +109,22 @@ The `vm` kind needs a VM with root, Docker and (for isolation) MIG. A RunPod pod
 The cloud picks the kind: `--cloud runpod` or `--cloud nebius-devlab` is a container, without `--kind`.
 
 ```
-labagent offer list --cloud runpod --gpu H100
-labagent instance create demo --cloud runpod \
+labagent offers --cloud runpod --gpu H100
+labagent create demo --cloud runpod \
   --param 'instance_type=NVIDIA H100 NVL' --param vendor=runpod-secure --param region=US-KS-2 \
   --param ssh_key_file=$HOME/.labagent/keys/shadeform_ed25519
-labagent instance delete demo
+labagent delete demo
 ```
 
-- **As a file:** [`examples/launch.runpod.example.yaml`](../examples/launch.runpod.example.yaml) holds this instance (`labagent instance create -f ...`, then `labagent instance delete runpod-h100`).
+- **As a file:** [`examples/launch.runpod.example.yaml`](../examples/launch.runpod.example.yaml) holds this instance (`labagent create ...`, then `labagent delete runpod-h100`).
 - **The URL** is RunPod's proxy: `https://<pod id>-8888.proxy.runpod.net` (seen to answer on a real pod, 2026-11-19). The password is `JUPYTER_PASSWORD`, passed when the pod is created and shown once in the report; it is also in a private file (`~/.labagent/packs/gpu-notebooks-container/<name>-credentials.csv`). If RunPod's Jupyter asks for a token instead of a password, use the same value.
 - **One JupyterLab, always.** A container (a pod, a Devlab) gets exactly one JupyterLab on the whole GPU. **Many labs per machine (MIG slices, one container each) exist only on VMs and bare metal**, through the `vm` kind, which refuses container offers.
 - **Only clouds that start their own JupyterLab** are accepted (`Provider.builtin_jupyter`): RunPod and Nebius Devlabs. For VMs (Lambda, Nebius, Shadeform) use the `vm` kind.
 - **Nebius Devlab:** `--cloud nebius-devlab` (or `--kind container --cloud nebius`) means Nebius's container product, with Nebius's own JupyterLab template. A Devlab needs no ssh key: JupyterLab has a terminal. When a key file is available (`ssh_key_file`, `LABAGENT_SSH_KEY_FILE` or the shared `~/.labagent/keys/labagent_ed25519`), its public half is sent as `sshAuthorizedKeys` with `publicIp: true` and the report prints an ssh line. The request is accepted by Nebius (checked with a dry run); that ssh connects, and as which user, is not verified. `os` is refused (the template is Nebius's), and the token is 16 letters and digits.
   ```
-  labagent offer list --cloud nebius-devlab --gpu H100
-  labagent instance create dl1 --cloud nebius-devlab --gpu H100
-  labagent instance delete dl1
+  labagent offers --cloud nebius-devlab --gpu H100
+  labagent create dl1 --cloud nebius-devlab --gpu H100
+  labagent delete dl1
   ```
 - **Parameters:** `cloud` (default `runpod`), `instance_type`, `vendor`, `region`, `location`, `max_price`, `os` (a Docker image; default `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404`, RunPod's official image), `ssh_key_id`, `ssh_key_file`, `keep_on_failure`, `hours`, `show_passwords`.
 - **Use a different name than any `vm` instance.** Both kinds name the machine and its credentials file from the instance name, so the same name in both would make one adopt or overwrite the other's.
@@ -141,15 +141,15 @@ labagent instance delete demo
 | A100 40GB | `mig` | 7 per GPU, 4.75 GiB each (`1g.5gb`) | Not verified on real hardware yet. `mig_profile: auto` picks the size: the H100 default `1g.10gb` does not exist on a 40GB card. |
 | RTX 5090, RTX 4090 | `shared` | Your choice, `labs=N` | No MIG, so no isolation. Not verified on real hardware yet. |
 
-Find what is available and what it costs with `labagent offer list --cloud shadeform --gpu A100` (families: `A100` is the 40GB card, `A100_80G` the 80GB one).
+Find what is available and what it costs with `labagent offers --cloud shadeform --gpu A100` (families: `A100` is the 40GB card, `A100_80G` the 80GB one).
 
 **A100: a reboot may happen.** On an A100, turning MIG on can need a GPU reset, which a VM often cannot do. labagent tries the reset, and if MIG is still not active it reboots the VM once, waits for it (up to 10 minutes), and carries on. You will see `rebooting the VM once` in the output. A second request for a reboot is a failure: destroy the VM and try another offer.
 
 **RTX 5090 and other GPUs without MIG.** A 5090 has 32 GB and no MIG. `mode=mig` is refused before anything is rented. `mode=shared` starts `labs` containers that each see the whole GPU, taken in turn when there are several GPUs. There is **no isolation**: no memory limit and no fair share, so one learner who loads a large model can make everyone else's notebook fail with an out-of-memory error. Keep `labs` small (4 labs is about 8 GB each if everyone behaves) and tell learners to size their work, for example `torch.cuda.set_per_process_memory_fraction(0.25)`. Use `mig` when learners must not affect each other.
 
 ```bash
-labagent instance create rtx-workshop --gpu RTX5090 --app jupyter --param vendor=<vendor> --param region=<region> \
-    --param os=<os from labagent offer list> --param mode=shared --param labs=4
+labagent create rtx-workshop --gpu RTX5090 --app jupyter --param vendor=<vendor> --param region=<region> \
+    --param os=<os from labagent offers> --param mode=shared --param labs=4
 ```
 
 ## The shared login

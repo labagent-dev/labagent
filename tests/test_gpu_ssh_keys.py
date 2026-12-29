@@ -146,7 +146,7 @@ def test_keep_on_failure_leaves_the_vm_and_says_how_to_stop_it(home):
     api = FakeShadeform()
     env = run("create", api, ssh=FakeSsh(fail="start-labs.sh partition"), params=launch_params(keep_on_failure="yes"))
     assert env.status == "failed" and deleted(api) == []
-    assert env.summary["cleanup"]["action"] == "kept" and "labagent instance delete t" in env.summary["cleanup"]["detail"]
+    assert env.summary["cleanup"]["action"] == "kept" and "labagent delete t" in env.summary["cleanup"]["detail"]
     assert load_state("gpu-notebooks", "t")["host_id"] == "inst-1"                                           # so destroy can find it
 
 
@@ -160,7 +160,7 @@ def test_when_the_delete_itself_fails_the_state_is_kept_and_the_error_is_loud(ho
     env = run("create", api, ssh=FakeSsh(fail="start-labs.sh partition"))
     assert env.status == "failed" and "splitting the GPUs" in env.error                                      # the real error is not hidden
     note = env.summary["cleanup"]
-    assert note["action"] == "failed" and note["host_id"] == "inst-1" and "could not delete the VM" in note["detail"] and "labagent instance delete t" in note["detail"]
+    assert note["action"] == "failed" and note["host_id"] == "inst-1" and "could not delete the VM" in note["detail"] and "labagent delete t" in note["detail"]
     assert load_state("gpu-notebooks", "t")["host_id"] == "inst-1"
 
 

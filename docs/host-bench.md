@@ -1,26 +1,26 @@
 # Benchmark a GPU machine
 
-`labagent host bench` logs in to a GPU machine over ssh, checks it, runs a **profile** and writes a result you can publish. The same profile runs on any machine, so results compare.
+`labagent audit TARGET --profile NAME` logs in to a GPU machine over ssh, checks it, runs a **profile** and writes a result you can publish. The same profile runs on any machine, so results compare.
 
 ```bash
-labagent host profiles                                        # the built-in profiles
-labagent host bench demo --profile smoke                      # what is this machine? CPU, RAM, disk, network, GPU, a tiny model
-labagent host bench demo --profile security                   # only the security part of smoke, about a minute
-labagent host bench demo --profile burn                       # about an hour: does it stay healthy and cool under load?
-labagent host bench demo --profile llm                        # how fast does it serve language models?
-labagent host bench demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
-labagent host bench demo                                      # the default profile, qwen3-8b: one model
-labagent host bench ubuntu@203.0.113.7 --price 0.53           # any machine; the price gives $ per 1M tokens
-labagent host bench demo --dry-run                            # print every command, log in nowhere
+labagent audit --help                                    # the built-in profiles
+labagent audit demo --profile smoke                      # what is this machine? CPU, RAM, disk, network, GPU, a tiny model
+labagent audit demo --profile security                   # only the security part of smoke, about a minute
+labagent audit demo --profile burn                       # about an hour: does it stay healthy and cool under load?
+labagent audit demo --profile llm                        # how fast does it serve language models?
+labagent audit demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
+labagent audit demo                                      # no profile: read only, nothing is run or downloaded
+labagent audit ubuntu@203.0.113.7 --profile llm --price 0.53   # any machine; the price gives $ per 1M tokens
+labagent audit demo --profile smoke --dry-run                            # print every command, log in nowhere
 ```
 
-The machine needs a working driver, Docker and the NVIDIA Container Toolkit: `labagent host check` says what is missing. The bench does not install those.
+It asks before a profile that puts load on the machine (`--yes` skips the question). The machine needs a working driver, Docker and the NVIDIA Container Toolkit: `labagent audit` says what is missing. The bench does not install those.
 
 The machine keeps its driver. From R580 on, the built-in profiles use the vLLM image for CUDA 13 (`v0.36.0`). With R525 to R575 they use the newest one for CUDA 12 (`v0.32.0-cu129`): labagent picks it, says so, and the result gets its own test id, because another vLLM version is another test. An image you name yourself is never changed.
 
 ## What it does on the machine
 
-1. The same checks as `labagent host check`. It stops if one fails (`--force` goes on).
+1. The same checks as `labagent audit` without a profile. It stops if one fails (`--force` goes on).
 2. The profile's steps, in order.
 3. The checks again, to find GPU errors the load caused.
 
@@ -32,7 +32,7 @@ A profile is a YAML file. Copy a built-in one and change it:
 
 ```bash
 labagent host profiles qwen3-8b > my-test.yaml
-labagent host bench demo --profile my-test.yaml
+labagent audit demo --profile my-test.yaml
 ```
 
 | Step | What it runs | Settings |
@@ -49,8 +49,8 @@ A profile may have several steps of one kind, for example two models. `needs` (`
 Small changes need no file:
 
 ```bash
-labagent host bench demo --model Qwen/Qwen3-4B                          # another model, same test
-labagent host bench demo --param vllm.concurrency=1,16,64 --param vllm.args.gpu-memory-utilization=0.95
+labagent audit demo --profile qwen3-8b --model Qwen/Qwen3-4B                          # another model, same test
+labagent audit demo --profile qwen3-8b --param vllm.concurrency=1,16,64 --param vllm.args.gpu-memory-utilization=0.95
 ```
 
 `--model` drops the pinned revision and the size check, because they belong to the profile's own model. For a gated model set `HF_TOKEN` on your computer: it is sent over ssh to the container and is in no result file.
@@ -101,8 +101,8 @@ An old version is normal on a rented machine, so it is not a failure. Results ar
 vLLM is the server. What sends the requests and takes the time is a separate choice:
 
 ```bash
-labagent host bench demo --profile llm --param vllm.client=aiperf    # NVIDIA AIPerf
-labagent host bench demo --profile llm --param vllm.client=both      # one after the other, on the same server
+labagent audit demo --profile llm --param vllm.client=aiperf    # NVIDIA AIPerf
+labagent audit demo --profile llm --param vllm.client=both      # one after the other, on the same server
 ```
 
 | `client` | What it is |
@@ -133,7 +133,7 @@ The report also shows heat over time: temperature, power, clock and speed in eig
 ## Metrics: Prometheus and Grafana
 
 ```bash
-labagent host bench NAME --profile burn --metrics
+labagent audit NAME --profile burn --metrics
 ```
 
 This starts three containers next to the test: NVIDIA's DCGM exporter, Prometheus and Grafana. They read temperature, memory temperature, power, clock, load and used memory of every GPU each 5 seconds. It works with every profile. The first time downloads about 1 GB.

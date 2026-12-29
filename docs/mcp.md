@@ -54,7 +54,7 @@ Without `--allow` those two tools are not offered at all: the model plans, and y
 background and returns a job id (a GPU instance takes 10 to 20 minutes); `job_result` reads the result when it is ready.
 
 Keep your client's "ask before running this tool" prompt on for `create_instance` and `delete_instance`. Both are marked destructive so a client knows to ask, but the
-client decides whether it does. A cloud with no auto-delete bills until `delete_instance` (or `labagent instance delete`) runs, whoever started the machine.
+client decides whether it does. A cloud with no auto-delete bills until `delete_instance` (or `labagent delete`) runs, whoever started the machine.
 
 The names of earlier releases (`--allow launch,destroy`) are refused with the new ones named.
 

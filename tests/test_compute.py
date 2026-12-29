@@ -126,7 +126,7 @@ def test_a_bad_flag_is_refused_before_any_call_to_the_cloud(api, capsys):
 
 def test_the_old_compute_command_names_its_replacements(capsys):
     assert cli.main(["compute", "offers"]) == 2
-    assert "labagent offer list" in capsys.readouterr().err
+    assert "labagent offers" in capsys.readouterr().err
 
 
 # ---- the library ----
