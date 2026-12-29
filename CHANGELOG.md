@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.7
 
 - One ssh key by default, everywhere: `instance create` now makes labagent's shared key when there is none and adds its public half to the cloud
   account when it is missing, instead of stopping. A key file you name yourself is still never added without being told. New:
