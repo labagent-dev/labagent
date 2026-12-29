@@ -114,6 +114,26 @@ Filters: `--gpu` (family, e.g. H100), `--gpus` (count per machine), `--type` (th
 
 Each row gives `vendor`, `region` and `instance_type`, and the `os` values the offer accepts. Use `--kind vm` or `baremetal` for a `vm` instance: a `container` offer has no root, Docker or MIG.
 
+### Published prices for clouds you have not connected
+
+`offer list` reports prices from the clouds it can query: those whose API key is set, or, for AWS, Azure and Google Cloud, those whose command line tool is logged in. A cloud you have not connected is not listed.
+
+For published rental prices across tracked providers, including some clouds labagent can launch on (Lambda, Nebius, RunPod, JarvisLabs and AWS), [Lantern Works](https://thelanternworks.com) publishes [gpu-prices.json](https://thelanternworks.com/api/v1/gpu-prices.json), which needs no API key to read. Prices are refreshed regularly, with each price's age shown, and each row links to the vendor's own pricing page. Prices are per GPU-hour and exclude storage, egress and taxes unless a vendor's page states them. These are published list prices, not a live check of what your account can launch, and not an offer labagent can create.
+
+Agents can query the same data over MCP, with no API key:
+
+- Hosted endpoint: `https://lantern-works-mcp.lantern-works.workers.dev/mcp`
+- Local package (read-only): `uvx lantern-works-deals-mcp`
+- Setup for each client: <https://thelanternworks.com/install/>
+
+To compare hourly rates for one GPU:
+
+```text
+compare_gpu_prices(gpu="H100")
+```
+
+For the cost of one job rather than the hourly rate, use `estimate_job_cost(gpu_family="H100", job_hours=2)`. "Cheapest" means cheapest among tracked providers. This is an optional reference; labagent does not use it.
+
 ## JSON for a console or script
 
 Add `--json`. Every document has `schema` (what it is, and its version), `status` (`ok` or `failed`) and, when it failed, `error`. Keys are only ever added, never renamed or removed. With `--json` a failure is a JSON document on stdout with exit code 2, so a caller never parses text. Warnings (for example a credentials file other users can read) are in `warnings` and on stderr.
