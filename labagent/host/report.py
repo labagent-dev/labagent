@@ -1,0 +1,351 @@
+"""A bench result as Markdown for a page, and as aligned text for a terminal. It holds no address, serial number or GPU UUID, so it can be published."""
+from __future__ import annotations
+
+import re
+import textwrap
+from typing import Any, Dict, List, Optional, Tuple
+
+import yaml
+
+
+def _cell(v: Any) -> str:
+    return "-" if v is None else f"{v:,.0f}" if isinstance(v, (int, float)) and abs(v) >= 100 else str(v)
+
+
+def _usd(v: Optional[float]) -> str:
+    return "-" if v is None else f"{v:.3f}" if v < 10 else f"{v:,.2f}"
+
+
+def _line(cells: List[Any]) -> str:
+    return "| " + " | ".join(str(c).replace("|", "\\|").replace("\n", " ") for c in cells) + " |"
+
+
+def title(doc: Dict[str, Any]) -> str:
+    gpus = (doc.get("host") or {}).get("facts", {}).get("gpus") or []
+    models = [s["model"].split("/")[-1] for s in doc["steps"] if s["use"] == "vllm" and s.get("results")]
+    return (f"{len(gpus)} x {gpus[0]['name']}" if gpus else "GPU machine") + (f": {', '.join(models)}" if models else "")
+
+
+def _short(gpu: str) -> str:
+    return re.sub(r"^NVIDIA\s+", "", gpu)
+
+
+def _slug(*parts: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", " ".join(str(p) for p in parts if p).lower()).strip("-")
+
+
+def _best(step: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    rows = [r for r in step.get("results") or [] if r["output_tok_s"] and r["status"] != "fail"]
+    return max(rows, key=lambda r: r["output_tok_s"]) if rows else None
+
+
+def _seconds(ms: Optional[float]) -> str:
+    return "an unknown time" if ms is None else f"{ms:,.0f} ms" if ms < 1000 else f"{ms / 1000:.1f} s"
+
+
+def _users(n: int) -> str:
+    return "1 user" if n == 1 else f"{n} users at once"
+
+
+def not_publishable(doc: Dict[str, Any]) -> List[str]:
+    """Why this result should not become a public page yet. Thin or unrepeated results hurt a site more than they help."""
+    why = [] if doc["status"] == "ok" else ["the run did not pass"]
+    if not doc.get("provider"):
+        why.append("no provider named (--provider)")
+    if any(s["use"] == "vllm" and any(r["repeats"] < 3 for r in s.get("results") or []) for s in doc["steps"]):
+        why.append("fewer than 3 repeats")
+    if not any(s["use"] in ("burn", "system") and s.get("gpus") or s.get("results") for s in doc["steps"]):
+        why.append("nothing was measured")
+    return why
+
+
+def page(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """The front matter: what a website needs for the title, description, address and structured data of the page."""
+    gpus = ((doc.get("host") or {}).get("facts") or {}).get("gpus") or []
+    name = _short(gpus[0]["name"]) if gpus else "GPU machine"
+    machine = f"{len(gpus)}x {name}" if len(gpus) > 1 else name
+    runs = [s for s in doc["steps"] if s["use"] == "vllm" and s.get("model")]
+    done = [s for s in runs if s.get("results")]
+    many = len({s["model"] for s in runs}) > 1
+    whole = any(s["use"] in ("system", "burn") for s in doc["steps"])        # more than a model: the page is about the machine
+    if done:
+        runs = done
+    burns = [s for s in doc["steps"] if s["use"] == "burn"]
+    model = runs[0]["model"].split("/")[-1] if runs else ""
+    at, by = _best(runs[0]) if runs else None, f" at {doc['provider']}" if doc.get("provider") else ""
+    if many:
+        n = len({s["model"] for s in done})
+        head = f"{machine}{by}: " + ("GPU server test and LLM benchmarks" if whole else "LLM inference benchmarks")
+        about = f"{machine}{by}: " + (f"{n} language model{'s' if n != 1 else ''} measured with vLLM" if n else "no language model could be measured")
+        tops = [(s["model"].split("/")[-1], _best(s)) for s in done]
+        about += "".join(f"{': ' if i == 0 else ', '}{m} {b['output_tok_s']:,.0f} tokens per second" for i, (m, b) in enumerate([t for t in tops if t[1]]))
+        model = ""
+    elif model:
+        head = f"{model} on {machine}: vLLM benchmark"
+        about = f"{model} on {machine}{by}, measured with vLLM {runs[0].get('vllm_version') or ''}".rstrip()
+        if at:
+            about += f": {at['output_tok_s']:,.0f} output tokens per second with {_users(at['concurrency'])}, first token in {_seconds(at['ttft_ms_p50'])}"
+            if at["usd_per_million_output_tokens"] is not None:
+                about += f", ${_usd(at['usd_per_million_output_tokens'])} per million output tokens"
+    else:
+        head = f"{machine}: " + (f"{burns[0]['minutes']}-minute burn-in test" if burns else "machine test")
+        about = f"{machine}{by}: " + (burns[0].get("summary") or "burn-in test" if burns else "machine test")
+    why = not_publishable(doc)
+    return {"title": head, "description": about + ".", "slug": _slug(model, "on" if model else "", machine, "" if model else "llm-benchmarks" if many else "burn-in" if burns else "test", doc.get("provider")),
+            "date": doc["started_at"][:10], "draft": bool(why), **({"draft_reason": ", ".join(why)} if why else {}), "provider": doc.get("provider"),
+            "gpu": name, "gpu_count": len(gpus), "models": [s["model"] for s in runs], "result": doc["status"], "test_id": doc["test_id"],
+            "price_usd_hour": doc.get("price_usd_hour"), "output_tokens_per_second": at["output_tok_s"] if at else None, "labagent": doc["labagent"]}
+
+
+def _inference(s: Dict[str, Any]) -> List[str]:
+    out = [f"## {s['model'].split('/')[-1]} inference speed", ""]
+    rows, best = s.get("results") or [], _best(s)
+    if best and len(rows) > 1:
+        first = next((r for r in rows if r["workload"] == best["workload"]), rows[0])
+        if first is not best and first["output_tok_s"]:
+            out += [f"With {_users(first['concurrency'])} the machine writes {_cell(first['output_tok_s'])} tokens per second and the first token arrives after "
+                    f"{_seconds(first['ttft_ms_p50'])}. With {_users(best['concurrency'])} it writes {_cell(best['output_tok_s'])} tokens per second in total, "
+                    f"{best['output_tok_s'] / first['output_tok_s']:.1f} times as much, and the first token takes {_seconds(best['ttft_ms_p50'])}.", ""]
+    for w in dict.fromkeys(r["workload"] for r in rows):
+        mine = [r for r in rows if r["workload"] == w]
+        n = mine[0]["repeats"]
+        out += [f"Each request has {mine[0]['input_tokens']:,} tokens in and {mine[0]['output_tokens']:,} out ({w}). " +
+                (f"Every number is the median of {n} runs." if n > 1 else "One run."), "",
+                _line(["Users at once", "Output tokens/s", "First token, p50 (ms)", "First token, p95 (ms)", "Per token, p50 (ms)", "Power (W)", "$ per 1M output tokens",
+                       "Spread", "Failed requests"]), "|" + "---:|" * 9]
+        out += [_line([r["concurrency"], _cell(r["output_tok_s"]), _cell(r["ttft_ms_p50"]), _cell(r["ttft_ms_p95"]), _cell(r["tpot_ms_p50"]), _cell(r.get("power_w")),
+                       _usd(r["usd_per_million_output_tokens"]), "-" if r["spread_pct"] is None else f"{r['spread_pct']}%", r["failed_requests"]]) for r in mine] + [""]
+    return out
+
+
+def _compare(steps: List[Dict[str, Any]]) -> List[str]:
+    """One line for each model, at its fastest load. Tokens per joule is speed for each watt."""
+    rows = [(s, _best(s)) for s in steps if s["use"] == "vllm" and s.get("model")]
+    if len(rows) < 2:
+        return []
+    out = ["## Models compared", "", _line(["Model", "Best output tokens/s", "At users", "Tokens/s for each user", "First token, p50", "Tokens per joule", "$ per 1M output tokens"]), "|---|" + "---:|" * 6]
+    for s, b in rows:
+        name = s["model"].split("/")[-1]
+        out.append(_line([name, *([_cell(b["output_tok_s"]), f"{b['concurrency']} ({b['workload']})", _per_user(b), _seconds(b["ttft_ms_p50"]), _joule(b), _usd(b["usd_per_million_output_tokens"])]
+                                  if b else ["not run: " + s.get("summary", "failed"), "-", "-", "-", "-", "-"])]))
+    return out + [""]
+
+
+def _per_user(r: Dict[str, Any]) -> str:
+    return _fixed(1000 / r["tpot_ms_p50"], 1) if r.get("tpot_ms_p50") else "-"
+
+
+def _joule(r: Dict[str, Any]) -> str:
+    return _fixed(r["output_tok_s"] / r["power_w"], 2) if r.get("power_w") else "-"
+
+
+def _facts(s: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """The system step as (part, value) pairs, for the page and the terminal. What was not measured is left out."""
+    t, out = s.get("tests") or {}, []
+    v = lambda x: f"{x:,}"      # noqa: E731
+    if "cpu" in t:
+        c = t["cpu"]
+        out.append(("CPU", (f"{c['model']}, " if c["model"] else "") + f"{c['threads']} threads. sysbench: {v(c['events_s_one_thread'])} events/s on one, {v(c['events_s_all_threads'])} on all"))
+    if "memory" in t:
+        out.append(("RAM speed", f"{v(t['memory']['read_gb_s'])} GB/s read, {v(t['memory']['write_gb_s'])} GB/s write"))
+    if "disk" in t:
+        d = t["disk"]
+        out += [("Disk, in order", f"{v(d['read_mb_s'])} MB/s read, {v(d['write_mb_s'])} MB/s write" + (f". A 60 GB model loads in {60000 / d['read_mb_s'] / 60:.1f} min at best" if d["read_mb_s"] else "")),
+                ("Disk, random 4K", f"{v(d['random_read_iops'])} IOPS read, {v(d['random_write_iops'])} IOPS write, 99% of reads within {d['random_read_ms_p99']} ms")]
+    if "network" in t:
+        n = t["network"]
+        got = [f"{v(n[k])} Mbit/s {w}" for k, w in (("download_mbit_s", "down"), ("upload_mbit_s", "up")) if k in n]
+        out.append(("Internet", ", ".join(got + [f"{n['https_request_ms']} ms for a small request"]) + " (Cloudflare)"))
+        if "hugging_face_mbit_s" in n:
+            out.append(("Hugging Face", f"{v(n['hugging_face_mbit_s'])} Mbit/s. A 60 GB model arrives in {60 * 8000 / max(n['hugging_face_mbit_s'], 1) / 60:.0f} min"))
+    if "software" in t:
+        w = t["software"]
+        out.append(("Software", ", ".join(f"{k} {w[i]}" for k, i in (("CUDA", "cuda"), ("PyTorch", "torch"), ("NCCL", "nccl"), ("vLLM", "vllm")) if w.get(i)) + f" in the test container. PyTorch imports in {w['import_torch_s']} s"))
+    if s.get("image_seconds"):
+        out.append(("Image", f"vLLM pulled and unpacked in {s['image_seconds'] / 60:.1f} min"))
+    if "links" in t:
+        out.append(("GPU to GPU", ", ".join(f"{k}: {x} GB/s" for k, x in t["links"]["gb_s"].items())))
+    return out
+
+
+_SPEEDS = [("Matrix math", "bf16 TFLOPS", "tflops_bf16"), ("Matrix math", "32-bit TFLOPS", "tflops_32bit"), ("GPU memory", "GB/s", "memory_gb_s"),
+           ("CPU to GPU", "GB/s", "to_gpu_gb_s"), ("GPU to CPU", "GB/s", "from_gpu_gb_s"), ("PCIe limit", "GB/s", "pcie_max_gb_s")]
+
+
+def _system(s: Dict[str, Any]) -> List[str]:
+    out = ["## Speed of the machine", "", f"Result: **{s['status']}**. {s.get('summary', '')}.".replace("..", "."), ""]
+    if s.get("tests"):
+        out += [_line(["Part", "Measured"]), "|---|---|"] + [_line(r) for r in _facts(s)] + [""]
+    if s.get("gpus"):
+        out += [_line(["GPU"] + [f"{a} ({b})" for a, b, _ in _SPEEDS]), "|" + "---:|" * (len(_SPEEDS) + 1)]
+        out += [_line([g["gpu"]] + [_cell(g.get(k)) for _, _, k in _SPEEDS]) for g in s["gpus"]] + [""]
+    return out
+
+
+def _burn(s: Dict[str, Any]) -> List[str]:
+    out = [f"## Matrix math for {s['minutes']} minutes, every result checked", "", f"Result: **{s['status']}**. {s.get('summary', '')}.".replace("..", "."), ""]
+    if s.get("gpus"):
+        out += [_line(["GPU", "Speed, 32-bit (TFLOPS)", "Speed lost", "Power (W)", "Share of power limit", "Hottest (C)", "Memory, hottest (C)", "Clock (MHz)", "To next GPU (GB/s)", "Wrong results"]), "|" + "---:|" * 10]
+        out += [_line([g["gpu"], _cell(g["tflops"]), "-" if g["drop_pct"] is None else f"{g['drop_pct']}%", _cell(g.get("power_w")),
+                       "-" if g.get("power_pct") is None else f"{g['power_pct']}%", _cell(g.get("temperature_c_max")), _cell(g.get("memory_temperature_c_max")),
+                       _cell(g.get("clock_mhz")), _cell(g.get("sent_gb_s")), _wrong(g)]) for g in s["gpus"]] + [""]
+    if s.get("timeline"):
+        out += ["### Heat over time", "", _line(["Until minute", "Hottest GPU (C)", "Power per GPU (W)", "Clock (MHz)", "Speed (TFLOPS)"]), "|" + "---:|" * 5]
+        out += [_line([p["minute"], _cell(p["temperature_c"]), _cell(p["power_w"]), _cell(p["clock_mhz"]), _cell(p["tflops"])]) for p in s["timeline"]] + [""]
+    return out
+
+
+def _wrong(g: Dict[str, Any]) -> int:
+    return g["wrong_results"] + g["wrong_memory_blocks"] + g.get("wrong_copies", 0)
+
+
+def markdown(doc: Dict[str, Any]) -> str:
+    """A page for a website: YAML front matter, then the text. The GPU and provider are data, not links: only the site knows its own addresses."""
+    top, f = page(doc), (doc.get("host") or {}).get("facts") or {}
+    out = ["---", yaml.safe_dump(top, sort_keys=False, allow_unicode=True, width=10 ** 6).strip(), "---", "", f"# {top['title']}", ""]
+    if doc["error"]:
+        out += ["**This run did not finish.** " + doc["error"].splitlines()[0], ""]
+    out += [top["description"], ""] + _compare(doc["steps"])
+    for s in doc["steps"]:
+        if s["use"] == "vllm" and s.get("model"):
+            out += _inference(s) if s.get("results") else [] if s["status"] == "skip" else [f"## {s['model'].split('/')[-1]} did not run", "", f"{s.get('summary') or 'See the error above'}.", ""]
+        elif s["use"] == "system":
+            out += _system(s)
+        elif s["use"] == "burn":
+            out += _burn(s)
+        elif s["use"] == "diag":
+            out += [f"## NVIDIA DCGM diagnostics, level {s.get('level')}", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+            if s.get("tests"):
+                out += [_line(["DCGM test", "Result"]), "|---|---|"] + [_line([k, "not run on this GPU" if v == "skip" else v]) for k, v in s["tests"].items()] + [""]
+        elif s["use"] == "shell":
+            out += [f"## {s.get('name')}", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+    if f:
+        gpus = f.get("gpus") or []
+        rows = [("GPU", f"{len(gpus)} x {gpus[0]['name']}, {round((gpus[0]['memory_mib'] or 0) / 1024)} GB each" if gpus else None), ("Provider", doc.get("provider")),
+                ("Price", f"${doc['price_usd_hour']:.2f} per hour" if doc.get("price_usd_hour") else None), ("CPU and memory", f"{f['cpus']} CPUs, {f['memory_gb']} GB"),
+                ("NVIDIA driver", f"{f['driver']} ({f['kernel_module'] or 'unknown'} kernel module)"),
+                ("Operating system", f"{f['os'].capitalize()} {f['os_version']}, kernel {f['kernel']}")]
+        out += ["## The machine", "", _line(["Part", "Value"]), "|---|---|"] + [_line([k, v]) for k, v in rows if v] + [""]
+        checks = [c for c in doc["host"]["checks"] if c["status"] != "skip"] + ([{"id": "after the load", **doc["after"]}] if doc.get("after") else [])
+        out += ["### Health checks", "", _line(["Check", "Result", "Detail"]), "|---|---|---|"] + [_line([c["id"], c["status"], c["summary"]]) for c in checks] + [""]
+    out += ["## How it was measured", ""]
+    for s in doc["steps"]:
+        if s["use"] == "system":
+            out += [f"- Speed of the machine: sysbench (CPU, RAM), fio with direct I/O (disk), 8 connections to Cloudflare and Hugging Face (network) and PyTorch (GPU), in the container `{s.get('image')}`"]
+        elif s["use"] == "vllm" and s.get("results"):
+            flags = " ".join(f"--{k}" + ("" if v is True else f" {v}") for k, v in (s.get("args") or {}).items())
+            out += [f"- Model: [{s['model']}](https://huggingface.co/{s['model']}), revision `{s.get('model_revision') or 'unknown'}`, on {s.get('gpus')} GPU{'s' if s.get('gpus') != 1 else ''}",
+                    f"- Server: vLLM {s.get('vllm_version') or '(version unknown)'}" + (f" with `{flags}`" if flags else "") + ". Prefix caching is off, because repeated prompts would look faster than they are",
+                    f"- Image: `{s.get('image')}` (`{s.get('image_digest') or 'digest unknown'}`)", "- Load: `vllm bench serve` with random prompts, run on the machine itself, so no network time is included",
+                    "- Power is the mean while the GPUs were busy. Cost is the hourly price divided by the output tokens at that load"]
+        elif s["use"] == "diag":
+            out += [f"- Diagnostics: `dcgmi diag -r {s.get('level')}` from NVIDIA's image `{s.get('image')}` (`{s.get('image_digest') or 'digest unknown'}`)"]
+        elif s["use"] == "burn":
+            out += [f"- Matrix math: PyTorch from `{s['image']}` repeats one matrix product on every GPU and compares each result, while most of the memory holds a known pattern. With several GPUs, each also sends data to the next one at the same time"]
+    out += [f"- Test id: `{doc['test_id']}`. Results with the same id ran the same test"]
+    if doc.get("reproduce"):
+        out += ["", "Run the same test on your own GPU machine with [labagent](https://labagent.dev), which is open source:", "", "```bash", "pip install labagent", doc["reproduce"], "```"]
+    else:
+        out += ["", f"Made with [labagent](https://labagent.dev) {doc['labagent']}."]
+    return "\n".join(out + [""])
+
+
+# ---- the terminal ----
+
+_TONE = {"ok": "green", "warn": "yellow", "unknown": "yellow", "fail": "red", "failed": "red", "skip": "gray"}
+
+
+def _table(s, head: List[Tuple[str, str]], rows: List[List[str]]) -> List[str]:
+    """Right-aligned columns with a two-line head (name, unit). A column with no value in any row is left out."""
+    keep = [i for i in range(len(head)) if any(r[i] != "-" for r in rows)]
+    wide = {i: max(len(x) for x in [*head[i], *(r[i] for r in rows)]) for i in keep}
+    row = lambda cells: "  " + "  ".join(cells[i].rjust(wide[i]) for i in keep)      # noqa: E731
+    units = row([h[1] for h in head])
+    return [s(row([h[0] for h in head]), "bold")] + ([s(units, "gray")] if units.strip() else []) + [s("  " + "-" * (len(units) - 2), "gray")] + [row(r) for r in rows]
+
+
+def _wrapped(text: str, indent: int, width: int) -> List[str]:
+    return textwrap.wrap(text, max(width - indent, 30), subsequent_indent=" " * indent) or [""]
+
+
+def text(doc: Dict[str, Any], con: Any) -> str:
+    """The numbers and what needs attention. The digests and the full list of checks are in report.md."""
+    s, f, width = con.s, (doc.get("host") or {}).get("facts") or {}, min(max(con.width, 60), 110)
+    pair = lambda k, v: "\n".join(_wrapped(f"  {k:<10}{v}", 12, width + 12)).replace(f"  {k:<10}", "  " + s(f"{k:<10}", "gray"), 1)      # noqa: E731
+    out = ["", s(title(doc), "bold"), ""]
+    word = {"ok": "Passed", "failed": "Failed"}.get(doc["status"], doc["status"])
+    out.append("  " + s(f"{'Result':<10}", "gray") + s(word, _TONE.get(doc["status"], "gray"), "bold"))
+    about = [("Provider", doc.get("provider")), ("Price", f"${doc['price_usd_hour']:.2f} per hour" if doc.get("price_usd_hour") else None),
+             ("Profile", f"{doc['profile']['name']} (test {doc['test_id']})")]
+    if f:
+        about += [("Machine", f"{f['cpus']} CPUs, {f['memory_gb']} GB RAM, {f['os']} {f['os_version']}, driver {f['driver']}")]
+    out += [pair(k, v) for k, v in about if v]
+    for step in doc["steps"]:
+        out.append("")
+        if step["use"] == "vllm" and not step.get("results"):
+            out.append(s(f"Inference: {step.get('model')}", "bold") + "  " + s(step["status"], _TONE.get(step["status"], "gray")))
+            out += _wrapped("  " + step["summary"], 2, width) if step.get("summary") else []
+            continue
+        if step["use"] == "vllm":
+            out.append(s(f"Inference: {step.get('model')}", "bold") + s(f"  (vLLM {step.get('vllm_version') or '?'}, {step.get('gpus')} GPU{'s' if step.get('gpus') != 1 else ''})", "gray"))
+            for name in dict.fromkeys(r["workload"] for r in step.get("results", [])):
+                rows = [r for r in step["results"] if r["workload"] == name]
+                n = rows[0]["repeats"]
+                out += [f"  {name}: {rows[0]['input_tokens']:,} tokens in, {rows[0]['output_tokens']:,} out, " + (f"median of {n} runs" if n > 1 else "1 run"), ""]
+                out += _table(s, [("Users", ""), ("Output", "tok/s"), ("TTFT", "p50 ms"), ("TTFT", "p95 ms"), ("Per token", "p50 ms"), ("Power", "W"),
+                                  ("Cost", "$/1M out"), ("Spread", "%"), ("Failed", "")],
+                              [[str(r["concurrency"]), _fixed(r["output_tok_s"], 1), _fixed(r["ttft_ms_p50"], 1), _fixed(r["ttft_ms_p95"], 1), _fixed(r["tpot_ms_p50"], 2),
+                                _fixed(r.get("power_w"), 0), _usd(r["usd_per_million_output_tokens"]), _fixed(r["spread_pct"], 1), str(r["failed_requests"])] for r in rows])
+                out += [s(f"  warning: the runs with {r['concurrency']} users differ by {r['spread_pct']}%", "yellow") for r in rows if r["status"] == "warn"] + [""]
+            if out[-1] == "":
+                out.pop()
+            continue
+        name = f"Burn-in: {step.get('minutes')} minutes" if step["use"] == "burn" else "Speed of the machine" if step["use"] == "system" else "Security check" if step["use"] == "security" else step.get("name") or f"GPU diagnostics (DCGM level {step.get('level')})"
+        out.append(s(name, "bold") + "  " + s(step["status"], _TONE.get(step["status"], "gray")))
+        out += _wrapped("  " + step["summary"], 2, width) if step.get("summary") else []
+        if step["use"] == "system" and step.get("tests"):
+            out += [""] + ["\n".join(_wrapped(f"  {k:<17}{v}", 19, width + 19)).replace(f"  {k:<17}", "  " + s(f"{k:<17}", "gray"), 1) for k, v in _facts(step)]
+        if step["use"] == "system" and step.get("gpus"):
+            short = {"Matrix math": "Matmul", "GPU memory": "Memory", "CPU to GPU": "To GPU", "GPU to CPU": "From GPU", "PCIe limit": "PCIe max"}
+            out += [""] + _table(s, [("GPU", "")] + [(short[a], b.replace("32-bit", "fp32")) for a, b, _ in _SPEEDS], [[str(g["gpu"])] + [_fixed(g.get(k), 1) for _, _, k in _SPEEDS] for g in step["gpus"]])
+        if step.get("gpus") and step["use"] == "burn":
+            out += [""] + _table(s, [("GPU", ""), ("Speed", "TFLOPS"), ("Speed lost", "%"), ("Power", "W"), ("Of limit", "%"), ("Hottest", "C"), ("Memory", "C"),
+                                  ("Clock", "MHz"), ("To next", "GB/s"), ("Wrong", "results")],
+                                 [[str(g["gpu"]), _fixed(g["tflops"], 1), _fixed(g["drop_pct"], 1), _fixed(g.get("power_w"), 0), _fixed(g.get("power_pct"), 0),
+                                   _fixed(g.get("temperature_c_max"), 0), _fixed(g.get("memory_temperature_c_max"), 0), _fixed(g.get("clock_mhz"), 0), _fixed(g.get("sent_gb_s"), 1),
+                                   str(_wrong(g))] for g in step["gpus"]])
+            if step.get("timeline"):
+                out += ["", "  Heat over time"] + _table(s, [("Until", "min"), ("Hottest", "C"), ("Power", "W"), ("Clock", "MHz"), ("Speed", "TFLOPS")],
+                                                         [[str(p["minute"]), _fixed(p["temperature_c"], 0), _fixed(p["power_w"], 0), _fixed(p["clock_mhz"], 0), _fixed(p["tflops"], 1)] for p in step["timeline"]])
+    if doc.get("host"):
+        checks = doc["host"]["checks"] + ([{"id": "after load", **doc["after"]}] if doc.get("after") else [])
+        n = {k: sum(c["status"] == k for c in checks) for k in _TONE}
+        said = [f"{n['ok']} ok"] + [f"{n[k]} {w}" for k, w in (("fail", "failed"), ("warn", "warning" + ("s" if n["warn"] != 1 else "")), ("unknown", "not readable"), ("skip", "not applicable")) if n[k]]
+        out += ["", s("Machine check", "bold") + "  " + ", ".join(said)]
+        for c in checks:
+            if c["status"] in ("fail", "warn", "unknown"):
+                lead = f"  {c['status']:<8}{c['id']:<12}"
+                lines = _wrapped(lead + c["summary"], len(lead), width + len(lead))
+                out += [lines[0].replace(c["status"], s(c["status"], _TONE[c["status"]]), 1)] + lines[1:]
+    if any(step.get("results") for step in doc["steps"]):
+        out += ["", s("  TTFT is the time to the first token", "gray")]
+    return "\n".join(out + [""])
+
+
+def security_text(found: List[Dict[str, Any]], verdict: str, con: Any) -> str:
+    """The private findings, for your terminal only."""
+    s, width = con.s, min(max(con.width, 60), 110)
+    out = [s("Security", "bold") + f"  {verdict}" + s("  (private)", "gray")]
+    for f in found:
+        if f["status"] == "ok":
+            continue
+        lead = f"  {f['status']:<8}{f['id']:<14}"
+        lines = _wrapped(lead + f["summary"], len(lead), width + len(lead))
+        out += [lines[0].replace(f["status"], s(f["status"], "red" if f["status"] == "fix" else "yellow"), 1)] + lines[1:]
+        if f["fix"]:
+            out += [s(x, "cyan") for x in _wrapped(" " * len(lead) + "fix: " + f["fix"], len(lead) + 5, width + len(lead))]
+    return "\n".join(out + [""])
+
+
+def _fixed(v: Any, digits: int) -> str:
+    return "-" if v is None else f"{v:,.{digits}f}"

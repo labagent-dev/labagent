@@ -5,9 +5,10 @@ Uses the system `ssh-keygen`. Nothing here sends a private key anywhere or print
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
-from typing import Tuple
+from typing import Any, Optional, Tuple
 
 from .errors import ComputeError
 from .providers import fingerprint_of, keys_dir
@@ -58,3 +59,40 @@ def ensure_key(key_file: str, comment: str) -> Tuple[str, bool]:
     _keygen(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(path)], f"create {path}")
     path.chmod(0o600)
     return public_half(str(path)), True
+
+
+# Runs on the machine, with the public key line on stdin. Adds the line once, and never touches the keys already there.
+_AUTHORIZE = ('umask 077; f="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh" && touch "$f" && IFS= read -r k && [ -n "$k" ] || exit 1; '
+              'grep -qxF "$k" "$f" && exit 0; [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"; printf "%s\\n" "$k" >> "$f"')
+
+
+def authorize(user: str, host: str, port: int, key_file: str, login_key: Optional[str] = None, ssh: Any = None, run: Any = subprocess.run) -> bool:
+    """Make key_file's key work for user@host, a machine labagent did not rent. True: added, False: it already worked. Ends with a real login.
+
+    The first login uses whatever already works there: login_key, your usual ssh keys, or a password (ssh asks for it on the terminal; labagent
+    never sees it). `ssh` and `run` are replaced in tests."""
+    from ..kinds.remote import SshRunner
+    ours = (ssh or SshRunner)(host, user, port, key_file)
+    rc, _, err = ours.run("true", timeout=60)
+    if rc == 0:
+        return False
+    where = f"{user}@{host}"
+    if "Permission denied" not in (err or ""):
+        raise ComputeError(f"cannot reach {where} over ssh: {_reason(err)}")
+    argv = ["ssh", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-p", str(port)] + (["-i", os.path.expanduser(login_key)] if login_key else [])
+    try:
+        r = run(argv + [where, "sh -c " + shlex.quote(_AUTHORIZE)], input=public_half(key_file) + "\n", capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=300)
+    except subprocess.TimeoutExpired:
+        raise ComputeError(f"logging in to {where} took longer than 5 minutes")
+    if r.returncode != 0:
+        raise ComputeError(f"cannot add the key on {where}: {_reason(r.stderr)}. It needs one login that already works: --login-key FILE, your usual ssh keys, or a password")
+    rc, _, err = ours.run("true", timeout=60)
+    if rc != 0:
+        raise ComputeError(f"the key was added on {where}, but the machine still refuses it: {_reason(err)}")
+    return True
+
+
+def _reason(err: Optional[str]) -> str:
+    lines = [l.strip() for l in (err or "").splitlines() if l.strip()]
+    return lines[-1][:300] if lines else "ssh gave no reason"

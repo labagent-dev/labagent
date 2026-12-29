@@ -8,7 +8,8 @@ labagent offer list --cloud shadeform --gpu H100             # available now, ch
 labagent offer list --cloud shadeform --gpu H100 --gpus 8 --all
 labagent offer list --cloud shadeform --vendor scaleway --max-price 5 --kind vm --limit 10
 labagent ssh-key list --cloud shadeform                      # the ssh_key_id values in that account, with each key's fingerprint
-labagent ssh-key add --cloud all --name labagent         # make ~/.labagent/keys/labagent_ed25519 if missing, add its public half to EVERY cloud
+labagent ssh-key add --cloud all                         # make ~/.labagent/keys/labagent_ed25519 if missing, add its public half to EVERY cloud
+labagent ssh-key add --to ubuntu@203.0.113.7             # or to one machine labagent did not rent, using a login that already works there
 labagent offer list --cloud lambda --gpu H100                # the same commands work on every cloud: see Lambda below
 labagent offer list --cloud nebius --gpu H100                # Nebius: see Nebius below (needs NEBIUS_PROJECT_ID)
 labagent offer list --cloud aws --gpu L4                     # AWS, Azure, Google Cloud: through their own CLI, see below
@@ -24,6 +25,14 @@ Every table starts with whose answer it is: `Shadeform . GPU offers . on-demand,
 | `ssh-key add --cloud C --name N [--file PATH]` | Makes an ed25519 key at `PATH` (default `~/.labagent/keys/labagent_ed25519`, the same file for every cloud, no passphrase, mode 0600) if the file does not exist, never overwrites one, and adds only its public half to the account. A key already there is reused. `--cloud all` does it for every cloud whose API key is set (others are skipped, and one failing does not stop the rest; exit 2 if any failed). Launches find the key by fingerprint, so the `ssh_key_id` it prints is optional |
 
 `--cloud` is required. `labagent cloud list` lists the values. A key comes from the cloud's environment variable (Shadeform: `SHADEFORM_API_KEY`, Lambda: `LAMBDA_API_KEY`, RunPod: `RUNPOD_API_KEY`, JarvisLabs: `JL_API_KEY`, Nebius: `NEBIUS_IAM_TOKEN`, see Nebius below), then the cloud's section of `~/.labagent/credentials`, then, for Lambda, RunPod and JarvisLabs, the file `~/.labagent/keys/lambda_api_key`, `runpod_api_key` or `jarvislabs_api_key` holding just the key. It is only ever sent to that cloud. A key file other users can read gets a warning: `chmod 600` it.
+
+## One key, everywhere
+
+labagent logs in with one key, `~/.labagent/keys/labagent_ed25519`, on every cloud and machine:
+
+- **A machine labagent rents.** `instance create` makes the key if there is none, and adds its public half to the cloud account if it is not there yet (or puts it on the machine, on a cloud with no key list). There is nothing to run first. Adding a public key is free. A Nebius Devlab is the exception: the key is used there only if it already exists, because ssh also gives a Devlab a public IP.
+- **A machine somebody else gave you.** `labagent ssh-key add --to user@address` adds the public half to that machine's `authorized_keys`, keeps the keys already there, and logs in with the new key to prove it. It needs one login that already works: `--login-key FILE`, your usual ssh keys, or a password (ssh asks you for it).
+- **Your own key instead.** Set `LABAGENT_SSH_KEY_FILE`, or `ssh_key_file` and `ssh_key_id`. labagent never adds a key you named yourself without being told: a create stops, rents nothing, and prints the command that adds it.
 
 ## Nebius
 
@@ -79,7 +88,7 @@ For `--cloud all` the JSON is `compute.ssh-key-all/1`: `name`, `fingerprint`, `k
 - **Offers.** `labagent offer list --cloud jarvislabs` shows VMs (`kind=vm`) and containers (`kind=container`) in regions `IN1`, `IN2` and `IN3`, all under `--location asia-pacific`. The price is per GPU per hour from JarvisLabs, times the count: `--type H100x8` is eight H100s. Only on-demand prices; spot is not offered.
 - **Dollars only.** JarvisLabs prices an account in the currency it is billed in. An account billed in INR is refused with a message, rather than showing rupees as dollars. Use JarvisLabs's own `jl` CLI for that account.
 - **VMs only for launch.** `labagent instance create NAME --cloud jarvislabs --gpu H100` creates a JarvisLabs VM (100 GB disk, the SDK's minimum) and runs the `vm` kind on it. JarvisLabs containers come with JarvisLabs's own JupyterLab and login, which labagent cannot set, so the container kind does not use them.
-- **SSH keys live in the account.** A VM gets every key in the account; there is no per-VM key. Run `labagent ssh-key add --cloud jarvislabs --name labagent` once. A launch with no key in the account is refused before anything is rented.
+- **SSH keys live in the account.** A VM gets every key in the account; there is no per-VM key. `instance create` adds labagent's own key when it is missing.
 - **No automatic deletion and no tags.** A VM bills until `labagent instance delete`, which destroys it and its disk. `--ttl` only sets a planned end. labagent finds its own VM again by the exact name it gave it (`labagent-<instance>`, cut to 40 characters). `--cloud auto` does not pick JarvisLabs yet: name it.
 - **Where the calls come from.** JarvisLabs publishes an SDK rather than a REST reference. Every call is taken from its open-source SDK (github.com/jarvislabs-ai/jarvislabs, read 2026-12-23) and tested against a fake. **Verified live (2026-12-23):** the currency check, offers in IN1, IN2 and IN3, the SSH key list and the instance list. **Not yet:** creating and destroying a VM, and whether `--app jupyter` (Docker, the NVIDIA runtime, MIG) works on a JarvisLabs VM is unknown.
 

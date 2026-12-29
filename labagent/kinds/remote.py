@@ -1,10 +1,22 @@
 """Run commands on the GPU VM over the system `ssh`. Nothing secret goes on a command line: tokens travel on stdin."""
 from __future__ import annotations
 
+import re
 import subprocess
 from typing import Optional, Tuple
 
 from ..engine import StepError
+
+
+_TARGET = re.compile(r"([A-Za-z_][A-Za-z0-9_.-]*)@([A-Za-z0-9][A-Za-z0-9.:-]*)")
+
+
+def parse_target(text: str) -> Tuple[str, str]:
+    """(user, address) of user@address. Strict, because both end up on ssh's command line: nothing may look like an option."""
+    m = _TARGET.fullmatch(str(text or ""))
+    if not m:
+        raise StepError(f"{text!r} is not user@address")
+    return m.group(1), m.group(2)
 
 
 class SshRunner:

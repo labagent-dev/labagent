@@ -83,7 +83,7 @@ def test_an_empty_answer_still_says_whose_it_is(api, capsys):
 
 def test_the_next_step_hint_names_the_cloud(api, capsys):
     cli.main(["offer", "list", "--cloud", "shadeform", "--gpu", "H100"])
-    assert "labagent ssh-key list --cloud shadeform" in capsys.readouterr().out
+    assert "ssh_key_id" not in capsys.readouterr().out
 
 
 # ---- JSON documents ----

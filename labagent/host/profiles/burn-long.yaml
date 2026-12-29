@@ -1,0 +1,10 @@
+# Acceptance test for a new machine: DCGM level 4, then 4 hours of load. Make sure the instance lives longer than that.
+name: burn-long
+description: Burn-in for a new machine. NVIDIA DCGM level 4, then 4 hours of checked matrix math
+needs: {vram_gb: 8, disk_gb: 50}
+steps:
+  - use: diag
+    level: 4
+  - use: burn
+    image: vllm/vllm-openai:v0.36.0
+    minutes: 240

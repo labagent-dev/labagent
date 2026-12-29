@@ -1,0 +1,6 @@
+# Known security problems only, in seconds. Read only: it changes nothing and downloads nothing on the machine.
+# The findings go into security.md, a private file for you and the provider. They are never in report.md or result.json.
+name: security
+description: Security check only. Versions, open ports, logins, leftovers. Read only, about a minute
+steps:
+  - use: security

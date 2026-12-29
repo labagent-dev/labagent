@@ -3,7 +3,9 @@
 No network and no cloud: both clouds are fakes. The ssh-keygen tests run the real command and skip where it is missing.
 """
 import json
+import os
 import shutil
+import subprocess
 
 import pytest
 
@@ -67,9 +69,6 @@ def test_the_shared_key_file_is_picked_up_from_its_usual_place(home, monkeypatch
     monkeypatch.delenv("LABAGENT_SSH_KEY_FILE", raising=False)
     shared = keyfiles.default_key_file()
     assert shared.endswith("keys/labagent_ed25519") and str(home) in shared                       # under LABAGENT_HOME, one file for all clouds
-    env = run("create", FakeShadeform(), params=no_id())
-    assert env.status == "failed" and "ssh-key add --cloud all" in env.error                      # no file yet: told how to make it
-    import os
     os.makedirs(os.path.dirname(shared))
     open(shared, "w").close()                                                                      # the file exists (its fingerprint is stubbed)
     ssh = FakeSsh()
@@ -77,6 +76,103 @@ def test_the_shared_key_file_is_picked_up_from_its_usual_place(home, monkeypatch
     env = run("create", api, params=no_id(), ssh=ssh)
     assert env.status == "ok", env.to_dict()
     assert api.creates()[0][2]["ssh_key_id"] == "key-1" and ssh.args[3] == shared
+
+
+@needs_keygen
+def test_a_first_create_makes_the_shared_key_and_adds_it_to_the_account(home, monkeypatch):
+    monkeypatch.delenv("LABAGENT_SSH_KEY_FILE", raising=False)
+    api, lines, ssh = FakeShadeform(), [], FakeSsh()
+    real = dict(private_fingerprint=keyfiles.private_fingerprint)
+    env = run("create", api, params=no_id(), log=lines.append, ssh=ssh, **real)
+    assert env.status == "ok", env.to_dict()
+    adds = [c[2] for c in api.calls if c[1] == "/v1/sshkeys/add"]
+    assert len(adds) == 1 and set(adds[0]) == {"name", "public_key"} and "PRIVATE" not in json.dumps(adds)
+    assert api.creates()[0][2]["ssh_key_id"] == "key-3" and ssh.args[3] == keyfiles.default_key_file()
+    assert any("added to your shadeform account" in l for l in lines)
+    assert run("create", api, name="second", params=no_id(), **real).status == "ok"               # the second one finds it: nothing added twice
+    assert len([c for c in api.calls if c[1] == "/v1/sshkeys/add"]) == 1
+
+
+def test_a_dry_run_makes_no_key(home, monkeypatch, capsys):
+    monkeypatch.delenv("LABAGENT_SSH_KEY_FILE", raising=False)
+    assert cli.main(["instance", "create", "t", "--cloud", "shadeform", "--gpu", "H100", "--dry-run", "--json"]) == 0
+    assert not os.path.exists(keyfiles.default_key_file())
+
+
+# ---- ssh-key add --to: a machine labagent did not rent --------------------------------------------------------------------
+
+class Partner:
+    """A machine whose authorized_keys is a real file. The install command is run for real, by sh, in a temporary home."""
+
+    def __init__(self, tmp, login_works=True, down=False):
+        self.home, self.login_works, self.down, self.argv = tmp / "partner", login_works, down, []
+        self.home.mkdir()
+        self.file = self.home / ".ssh" / "authorized_keys"
+
+    def ssh(self, host, user, port, key_file, known=None):
+        me = self
+
+        class Runner:
+            def run(self, command, stdin=None, timeout=900):
+                if me.down:
+                    return 255, "", "ssh: connect to host 192.0.2.9 port 22: Operation timed out"
+                ok = me.file.exists() and keyfiles.public_half(key_file) in me.file.read_text().splitlines()
+                return (0, "", "") if ok else (255, "", "ubuntu@192.0.2.9: Permission denied (publickey).")
+        return Runner()
+
+    def run(self, argv, input=None, **kw):
+        self.argv.append(argv)
+        if not self.login_works:
+            return subprocess.CompletedProcess(argv, 255, "", "ubuntu@192.0.2.9: Permission denied (publickey).")
+        return subprocess.run(["sh", "-c", argv[-1]], input=input, env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, **kw)
+
+
+@pytest.fixture
+def partner(home, tmp_path, monkeypatch):
+    def make(**kw):
+        box, real = Partner(tmp_path, **kw), keyfiles.authorize
+        monkeypatch.setattr(keyfiles, "authorize", lambda *a: real(*a, ssh=box.ssh, run=box.run))
+        return box
+    return make
+
+
+@needs_keygen
+def test_the_key_goes_on_a_partner_machine_once_and_keeps_the_keys_already_there(partner, capsys):
+    box = partner()
+    box.file.parent.mkdir()
+    box.file.write_text("ssh-ed25519 AAAAtheirs partner")                                         # no newline at the end: ours must not be glued to it
+    argv = ["ssh-key", "add", "--to", "ubuntu@192.0.2.9", "--port", "2222", "--login-key", "/keys/theirs", "--json"]
+    assert cli.main(argv) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["schema"] == "compute.ssh-key-to/1" and doc["added"] is True and doc["key_file"] == keyfiles.default_key_file()
+    lines = box.file.read_text().splitlines()
+    assert lines == ["ssh-ed25519 AAAAtheirs partner", keyfiles.public_half(doc["key_file"])]
+    assert box.argv[0][-2] == "ubuntu@192.0.2.9" and "2222" in box.argv[0] and "/keys/theirs" in box.argv[0]
+    assert cli.main(argv) == 0 and json.loads(capsys.readouterr().out)["added"] is False
+    assert len(box.argv) == 1 and box.file.read_text().splitlines() == lines
+
+
+@needs_keygen
+def test_the_ssh_folder_is_made_private_when_there_is_none(partner, capsys):
+    box = partner()
+    assert cli.main(["ssh-key", "add", "--to", "ubuntu@192.0.2.9"]) == 0
+    assert "Checked with a login" in capsys.readouterr().out
+    assert box.file.stat().st_mode & 0o777 == 0o600 and box.file.parent.stat().st_mode & 0o777 == 0o700
+
+
+@needs_keygen
+@pytest.mark.parametrize("kw,words", [(dict(login_works=False), "one login that already works"), (dict(down=True), "cannot reach ubuntu@192.0.2.9")])
+def test_a_machine_that_cannot_be_logged_in_to_is_an_error(partner, capsys, kw, words):
+    box = partner(**kw)
+    assert cli.main(["ssh-key", "add", "--to", "ubuntu@192.0.2.9", "--json"]) == 2
+    assert words in json.loads(capsys.readouterr().out)["error"] and not box.file.exists()
+
+
+@pytest.mark.parametrize("extra", [["--to", "ubuntu@-oProxyCommand=x"], ["--to", "nouser"], ["--to", "u@h", "--cloud", "all"], ["--to", "u@h", "--port", "0"]])
+def test_bad_targets_are_refused_before_a_key_is_made(partner, capsys, extra):
+    box = partner()
+    assert cli.main(["ssh-key", "add", "--json", *extra]) == 2
+    assert box.argv == [] and not os.path.exists(keyfiles.default_key_file())
 
 
 def test_an_explicit_id_still_wins_and_is_still_checked(home):

@@ -1,0 +1,119 @@
+# Benchmark a GPU machine
+
+`labagent host bench` logs in to a GPU machine over ssh, checks it, runs a **profile** and writes a result you can publish. The same profile runs on any machine, so results compare.
+
+```bash
+labagent host profiles                                        # the built-in profiles
+labagent host bench demo --profile smoke                      # what is this machine? CPU, RAM, disk, network, GPU, a tiny model
+labagent host bench demo --profile security                   # only the security part of smoke, about a minute
+labagent host bench demo --profile burn                       # about an hour: does it stay healthy and cool under load?
+labagent host bench demo --profile llm                        # how fast does it serve language models?
+labagent host bench demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
+labagent host bench demo                                      # the default profile, qwen3-8b: one model
+labagent host bench ubuntu@203.0.113.7 --price 0.53           # any machine; the price gives $ per 1M tokens
+labagent host bench demo --dry-run                            # print every command, log in nowhere
+```
+
+The machine needs a working driver, Docker and the NVIDIA Container Toolkit: `labagent host check` says what is missing. The bench does not install those.
+
+## What it does on the machine
+
+1. The same checks as `labagent host check`. It stops if one fails (`--force` goes on).
+2. The profile's steps, in order.
+3. The checks again, to find GPU errors the load caused.
+
+It downloads the image and the model and keeps them, so the next run starts faster (`docker volume rm labagent-hf` removes the models). It starts one container, `labagent-bench`, opens no port, and removes the container at the end.
+
+## Profiles
+
+A profile is a YAML file. Copy a built-in one and change it:
+
+```bash
+labagent host profiles qwen3-8b > my-test.yaml
+labagent host bench demo --profile my-test.yaml
+```
+
+| Step | What it runs | Settings |
+|---|---|---|
+| `security` | Known security problems: versions, open ports, logins, leftovers. Read only | none |
+| `system` | Speed of the CPU, RAM, disk, network and each GPU, and the software versions | `image`, `seconds` for each test, `disk_gb` of the test file, `network` (true or false), `cache` |
+| `diag` | NVIDIA DCGM diagnostics, from NVIDIA's own container: nothing is installed on the machine | `level` 1 to 4, `image`, `timeout_min` |
+| `vllm` | Serves a model and measures it with `vllm bench serve` | `image`, `model`, `revision`, `gpus`, `args`, `workloads`, `concurrency`, `repeats`, `requests_per_user`, `min_requests`, `warmups`, `seed`, `start_timeout_min`, `cache`, `needs`, `on_failure` (stop or continue) |
+| `burn` | Checked matrix math on every GPU with PyTorch, and traffic between the GPUs | `image`, `minutes`, `memory` (share of GPU memory to fill, default 0.85) |
+| `shell` | Your own bash script on the machine. Exit code 0 is a pass | `name`, `run`, `timeout_min` |
+
+A profile may have several steps of one kind, for example two models. `needs` (`vram_gb`, `disk_gb`) stops a run before a download that cannot fit. Inside a `vllm` step it skips only that model.
+
+Small changes need no file:
+
+```bash
+labagent host bench demo --model Qwen/Qwen3-4B                          # another model, same test
+labagent host bench demo --param vllm.concurrency=1,16,64 --param vllm.args.gpu-memory-utilization=0.95
+```
+
+`--model` drops the pinned revision and the size check, because they belong to the profile's own model. For a gated model set `HF_TOKEN` on your computer: it is sent over ssh to the container and is in no result file.
+
+## Smoke: the machine itself
+
+The `system` step takes about 3 minutes, plus the download of the image. It runs in the vLLM container; `sysbench` and `fio` are installed there, not on the machine.
+
+| Part | How |
+|---|---|
+| CPU | sysbench, on one thread and on all |
+| RAM | sysbench, 64 MB for each thread |
+| Disk | fio with direct I/O: 1 MB blocks in order and 4 KB blocks at random, on the disk that holds the models |
+| Network | 8 connections to Cloudflare (down, up) and to Hugging Face (down), 10 seconds each. On a fast link this moves several GB. Above about 10 Gbit/s the test program itself may be the limit |
+| GPU | PyTorch: matrix math in 16 and 32 bit, GPU memory, both ways over PCIe, and from each GPU to the next |
+
+These are measurements, not grades. It warns when a test could not run, when a PCIe link carries less than half of what it can, and when GPUs of one machine differ by more than 10%. It fails when a GPU does not work.
+
+## Security: private by default
+
+`smoke` starts with it, and the `security` profile runs only that. It reads settings, changes nothing, tries no attack and contacts no machine but the one you rented.
+
+| Part | What it looks for |
+|---|---|
+| Versions | NVIDIA driver, Container Toolkit, Docker, containerd, runc and the Ubuntu kernel, against the minimum versions of [ClusterMAX](https://clustermax.semianalysis.com/) (your computer downloads the table) |
+| Updates, restart | Security updates that wait (from the machine's own package list, which may be old), and fixes that need a restart |
+| Ports | What listens on the network besides ssh. A firewall at the provider cannot be seen |
+| ssh | Password and root logins, and other ways to decide who may log in |
+| Leftovers | ssh keys that are not on your computer, accounts with a password, login files and command history in the home folders. Files are not opened |
+| Docker, BMC | Docker's control port and socket, and whether the server's management controller is visible |
+
+Results are `fix`, `look` (only you or the provider can tell whether it is right), `ok` or `unknown`. They go to the terminal, `security.md` and `security.json`, readable only by you. **They are never in `report.md` or `result.json`, and they do not fail the run.** Send `security.md` to the provider and give them time to fix it before you write about it. It is not a complete security review.
+
+## LLM: several models
+
+`llm` measures gpt-oss-20b, Qwen3.5-9B, Qwen3.6-35B-A3B and gpt-oss-120b, each with a chat (1,024 tokens in) and a long document (8,192 in), for 1, 8 and 32 users. A model that does not fit is skipped with the reason: one 48 GB GPU gets the first three. A model that fails does not stop the others, but the run then counts as failed. The disk check counts free space only, so on a nearly full disk it also skips a model that is already there; `--force` tries it anyway. All four need about 190 GB of disk with the image.
+
+## Burn-in
+
+Two parts, and both must pass:
+
+1. **NVIDIA DCGM level 4** (`diag`). It drives each GPU towards its rated power and fails when the GPU does not get close, and stresses compute, memory and PCIe. NVIDIA decides per GPU model which tests run: the report names every test that did not. For the RTX A6000 its table has a 299 W target and no pulse test; the B200 also gets the pulse test. NVIDIA's times: under 45 minutes with 4 GPUs, under 2.25 hours with 8.
+2. **Matrix math** (`burn`). Each GPU repeats the same matrix product while most of its memory holds a pattern, and every result is compared. 15 minutes in `burn`, 4 hours in `burn-long`, any other time with `--param burn.minutes=60`.
+
+This is not NVIDIA's server qualification (NVQual), which manufacturers run on a server design. Do not present it as that.
+
+What the matrix math reports:
+
+- **fail**: a DCGM test failed or gave no result, data sent from one GPU to the next arrived wrong, a product or a memory block came out different, a GPU gave an error or disappeared, or the test ended early.
+- **warn**: a GPU used less than 75% of its power limit (so it was not a full load), a heat or power-brake limit slowed a GPU, it lost more than 10% of its speed, or the GPUs of one machine differ by more than 5%. These limits are labagent's own. Reaching the normal power limit is expected and is not a warning.
+
+The test runs detached, so a dropped connection does not end it; labagent keeps trying for about 10 minutes. Your computer must stay awake to collect the result: on a Mac labagent sees to that, but keep the lid open. Make sure the machine lives long enough: the bench does not check.
+
+The report also shows heat over time: temperature, power, clock and speed in eight equal parts. With several GPUs, each sends data to the next one while it computes, so chips and links get hot together. The tests stay inside one machine: nothing here tests the network between machines.
+
+## Results
+
+The folder (`--output`, default `./labagent-bench/PROFILE-TIME`) holds `report.md` (a page for a website), `result.json` (schema `labagent.host-bench/1`) and `raw/`, what each tool printed. The terminal shows a short table; the image digest, the model revision and every machine check are in `report.md`. The exit code is 0 when everything passed, 1 when something failed (what was measured is still written) and 2 when the run could not start.
+
+- **test id**: a hash of the steps. Two results with the same id ran the same test. The GPU count and driver are not in it: they are in the result.
+- Every number is the **median** of the repeats. **Spread** is the distance between the fastest and slowest repeat; above 5% the level is marked `warn`.
+- **Prefix caching is off**. The repeats send the same prompts, and a cache would make them look faster than they are.
+- **Power** is the mean while the GPUs were busy, added up over all GPUs.
+- **$ per 1M output tokens** is the hourly price divided by the output tokens of that level, as if the machine ran at it all hour.
+
+`report.md` and `result.json` hold no address, serial number or GPU UUID. `report.md` starts with YAML front matter (`title`, `description`, `slug`, `date`, `gpu`, `provider`, `test_id` and more). `draft: true` with a `draft_reason` means it is not ready to publish: the run failed, had fewer than 3 repeats, or names no `--provider`. **Read `raw/` and the output of your own `shell` steps before you publish them**: DCGM and your scripts may print such things.
+
+**Verified on 2026-12-28:** the tiny model of the `smoke` profile, start to end, on one rented RTX A6000 (driver 595, Ubuntu 22.04). **Not verified yet:** the `system` step, `qwen3-8b`, `llm`, the `burn` and `diag` steps on a GPU, and any machine with more than one GPU. Those are tested with a stub Docker and a made-up machine. The burn program ran with real PyTorch on a CPU, where it caught a wrong product, a flipped memory bit, data that arrived wrong and a GPU error put in on purpose. vLLM's flags and result fields were read from its v0.36.0 source, DCGM's from its guide.

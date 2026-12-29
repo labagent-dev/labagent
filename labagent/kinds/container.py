@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import secrets
+import shlex
 import string
 import time
 from typing import List
@@ -115,13 +116,13 @@ class GpuNotebooksContainer(GpuNotebooks):
     def _check_ssh_key(self, ctx: Context, prov):
         if not getattr(prov, "has_ssh", True):
             if getattr(prov, "ssh_optional", False) and self._key_file(ctx):
-                return self._inline_key(ctx)                      # the shared key is installed when there is one; a Devlab works without it
+                return self._inline_key(ctx)                      # only a key that exists: ssh also gives a Devlab a public IP, so none is made for it
             return {}                                             # no ssh: there is no key to check or to install
         return super()._check_ssh_key(ctx, prov)
 
     # ---- launch ----
     def deploy_steps(self, ctx: Context) -> List[Step]:
-        return [Step("preflight", "Check the offer (read only, nothing is created)", self._preflight, check=lambda c: bool(c.state.get("host_id"))),
+        return [Step("preflight", "Check the offer and the ssh key (nothing is rented)", self._preflight, check=lambda c: bool(c.state.get("host_id"))),
                 Step("host", "Create the GPU machine with its own JupyterLab and wait until it is active", self._host, check=self._host_ready),
                 Step("url", "Work out the JupyterLab URL and wait until it answers", self._url),
                 Step("report", "Print the URL and password", self._report)]
@@ -179,7 +180,8 @@ class GpuNotebooksContainer(GpuNotebooks):
             ctx.log(f"  Password  (not shown: it is in {st['credentials_file']})")
         ctx.log("")
         if st.get("ip"):
-            ctx.log(f"Shell: ssh -i <your key> -p {st.get('ssh_port') or 22} {st.get('ssh_user') or 'root'}@{st['ip']}"
+            key = self._key_file(ctx)
+            ctx.log(f"Shell: ssh{' -i ' + shlex.quote(key) if key else ''} -p {st.get('ssh_port') or 22} {st.get('ssh_user') or 'root'}@{st['ip']}"
                     + ("   (untested on a Devlab: if it refuses, use the terminal inside JupyterLab)" if self._cloud(ctx) == "nebius-devlab" else ""))
         else:
             ctx.log("No ssh address: open a terminal inside JupyterLab (File > New > Terminal)."

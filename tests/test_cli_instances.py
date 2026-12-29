@@ -240,7 +240,7 @@ def test_a_replaced_command_names_what_to_use_instead(capsys, old, new):
 def test_help_lists_only_the_resource_nouns(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--help"])
-    assert "{instance,offer,cloud,ssh-key,mcp}" in capsys.readouterr().out
+    assert "{instance,offer,cloud,ssh-key,host,mcp}" in capsys.readouterr().out
 
 
 def test_app_flag_is_passed_on_and_app_none_refuses_jupyter_flags():

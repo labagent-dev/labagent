@@ -7,6 +7,8 @@
     labagent offer list --gpu H100 --gpus 8
     labagent cloud list
     labagent ssh-key list --cloud lambda | add --cloud all --name labagent
+    labagent host check ubuntu@ADDRESS      (is a GPU machine ready to benchmark? Changes nothing on it)
+    labagent host bench ubuntu@ADDRESS --profile qwen3-8b      (measure it: diagnostics, then a model with vLLM)
     labagent mcp
 
 stdout carries only the result (a table, or JSON with --json or when piped); progress and errors go to stderr.
@@ -439,7 +441,7 @@ def _add_run_flags(p, verb: str) -> None:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="labagent", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=__version__)
-    sub = p.add_subparsers(dest="noun", required=True, metavar="{instance,offer,cloud,ssh-key,mcp}")
+    sub = p.add_subparsers(dest="noun", required=True, metavar="{instance,offer,cloud,ssh-key,host,mcp}")
 
     inst = sub.add_parser("instance", help="GPU instances: create, list, show, delete")
     iv = inst.add_subparsers(dest="verb", required=True, metavar="{create,list,show,delete,kinds}")
@@ -482,6 +484,8 @@ def parser() -> argparse.ArgumentParser:
 
     from .compute import cli as compute_cli
     compute_cli.add_parsers(sub)
+    from .host import cli as host_cli
+    host_cli.add_parsers(sub)
     from . import mcp_server
     mcp_server.add_parser(sub)
     return p
@@ -501,6 +505,9 @@ def main(argv=None) -> int:
     if args.noun in ("offer", "cloud", "ssh-key"):
         from .compute import cli as compute_cli
         return compute_cli.run(args)
+    if args.noun == "host":
+        from .host import cli as host_cli
+        return host_cli.run(args)
     if args.verb == "list":
         return _instance_list(args)
     if args.verb == "show":

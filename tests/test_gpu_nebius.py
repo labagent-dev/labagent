@@ -506,12 +506,13 @@ def test_an_ssh_key_id_is_ignored_on_nebius_with_a_warning(home):
     assert any("ssh_key_id is ignored on nebius" in l for l in lines)
 
 
-def test_without_a_key_file_nothing_is_created_and_the_message_says_how_to_make_one(home, monkeypatch):
+def test_without_a_key_file_the_shared_one_is_made_and_put_on_the_vm(home, monkeypatch):
     monkeypatch.delenv("LABAGENT_SSH_KEY_FILE", raising=False)
-    api = FakeNebius()
-    env = nrun("create", api, params=pack_params())
-    assert env.status == "failed" and "no SSH key to log in with" in env.error and "installs its public half on the VM" in env.error
-    assert api.creates() == []
+    from labagent.compute.keys import default_key_file
+    api, made = FakeNebius(), []
+    env = nrun("create", api, params=pack_params(), ensure_key=lambda f, comment: made.append(f))
+    assert env.status == "ok", env.to_dict()
+    assert made == [default_key_file()]
 
 
 def test_location_picks_the_project_region_on_nebius_and_a_wrong_area_finds_nothing(home):

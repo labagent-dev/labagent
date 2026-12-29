@@ -25,10 +25,12 @@ from . import keys as keyfiles, providers
 from .errors import ComputeError
 from .providers import Offer, OfferQuery
 from ..console import Console, Style
+from ..engine import StepError
 
 KINDS = ("vm", "baremetal", "container")
 SCHEMAS = {"clouds": "compute.clouds/1", "offers": "compute.offers/1", "ssh-keys": "compute.ssh-keys/1", "ssh-key-add": "compute.ssh-key/1"}
 SCHEMAS["ssh-key-add-all"] = "compute.ssh-key-all/1"
+SCHEMAS["ssh-key-to"] = "compute.ssh-key-to/1"
 ALL = "all"                                                 # --cloud all: every cloud whose API key is set
 
 # ---- instance create hints -------------------------------------------------------------------------------------------
@@ -153,21 +155,13 @@ def offers_text(cloud: str, offers: List[Offer], total: int, show_all: bool, s: 
         first_class = {"cloud": "--cloud", "instance_type": "--gpu"}                    # the rest stay --param
         flags = " ".join(f"{first_class[k]} {shlex.quote(_clean(v))}" for k, v in p.items() if k in first_class)
         flags += "".join(f" --param {shlex.quote(f'{k}={_clean(v)}')}" for k, v in p.items() if k not in first_class)   # it is pasted into a shell
-        keys = f"labagent ssh-key list --cloud {shlex.quote(_clean(cloud))}"
-        prov_class = providers.PROVIDERS.get(cloud)
-        key_list = prov_class is None or getattr(prov_class, "key_registry", True)
         if first.kind == "container":
             lines.append("\nNext, for the first available row (a container: no Docker or MIG, so one JupyterLab on the whole GPU):\n  "
                          + s(f"labagent instance create <name> {flags}", "cyan"))
-        elif key_list and not first.os_options:
-            lines.append(f"\nNext, for the first available row you can launch (ssh_key_id from `{keys}`):\n  "
-                         + s(f"labagent instance create <name> {flags} --param ssh_key_id=<id>", "cyan"))
-        elif key_list:
-            lines.append(f"\nNext, for the first available row (pick an os above; ssh_key_id from `{keys}`):\n  "
-                         + s(f"labagent instance create <name> {flags} --param os=<image> --param ssh_key_id=<id>", "cyan"))
         else:
-            lines.append("\nNext, for the first available row (pick an os above; the public half of your key file is installed on the VM when it is created):\n  "
-                         + s(f"labagent instance create <name> {flags} --param os=<image>", "cyan"))
+            pick = " (pick an os above)" if first.os_options else ""
+            lines.append(f"\nNext, for the first available row you can launch{pick}:\n  "
+                         + s(f"labagent instance create <name> {flags}" + (" --param os=<image>" if first.os_options else ""), "cyan"))
         if first.kind != "container":
             lines.append("A VM can be split into MIG slices, one JupyterLab each (the default, --mode mig), or give one JupyterLab the whole VM: add --mode whole.")
     lines.append(s("LABS = MIG slices at the smallest size, an estimate; - means unknown. Capacity changes within minutes.", "gray"))
@@ -181,9 +175,8 @@ def keys_text(cloud: str, keys: List[providers.SshKey], s: Optional[Style] = Non
         return top + "No SSH keys in this account. Add your public key in the cloud's console, then run this again."
     rows = [[_clean(k.id), "yes" if k.is_default else "", _clean(k.name), _clean(k.fingerprint) or "-"] for k in keys]
     return (top + _table(rows, ["SSH_KEY_ID", "DEFAULT", "NAME", "FINGERPRINT"], _painter(s) if s.on else None)
-            + "\n\n" + s("Use one as ssh_key_id. The launch logs in from this machine, so it needs the private half too (ssh_key_file). "
-                          "A launch checks the two match before it rents anything. The account's default key is usually one you do not hold: "
-                          "make your own with `labagent ssh-key add`.", "gray"))
+            + "\n\n" + s("`instance create` uses labagent's own key and adds it here if it is missing: nothing to copy. To use another key, set "
+                          "ssh_key_id and ssh_key_file (its private half). The two are checked against each other before anything is rented.", "gray"))
 
 
 def clouds_text(clouds: List[Dict[str, Any]], s: Optional[Style] = None, dot: str = "-") -> str:
@@ -236,10 +229,13 @@ def add_parsers(sub) -> None:
     s.add_argument("--json", action="store_true", help="Machine-readable output for a console or script")
     s.add_argument("--color", **colour)
 
-    a = sk.add_parser("add", help="Make an SSH key for instances (if its file is missing) and add its PUBLIC half to the cloud account")
+    a = sk.add_parser("add", help="Make an SSH key for instances (if its file is missing) and add its PUBLIC half to a cloud account, or to one machine")
     a.set_defaults(compute_cmd="ssh-key-add")
     a.add_argument("--cloud", metavar="CLOUD", help="Whose account gets the key, or `all` for every cloud whose API key is set: one key for all clouds")
-    a.add_argument("--name", required=True, help="What the cloud calls the key, e.g. labagent-console")
+    a.add_argument("--to", metavar="USER@ADDRESS", help="Instead of a cloud: put the key on this machine, one labagent did not rent. Uses a login that already works there")
+    a.add_argument("--port", type=int, default=22, metavar="N", help="With --to: the ssh port (default 22)")
+    a.add_argument("--login-key", metavar="FILE", help="With --to: the private key that already works there. Default: your usual ssh keys, or a password")
+    a.add_argument("--name", default="labagent", help="What the cloud calls the key (default labagent)")
     a.add_argument("--file", metavar="PATH", help="Private key file (default: ~/.labagent/keys/labagent_ed25519, one key for every cloud). Created if missing, never overwritten")
     a.add_argument("--json", action="store_true", help="Machine-readable output for a console or script")
     a.add_argument("--color", **colour)
@@ -283,6 +279,8 @@ def _run(args, kind: str, con: Console):
             for w in c["warnings"]:
                 print(f"warning: {w}", file=sys.stderr)
         return _ok("clouds", clouds=clouds) if args.json else clouds_text(clouds, s, dot)
+    if kind == "ssh-key-add" and args.to:
+        return _key_add_to(args, s)
     if kind == "ssh-key-add" and getattr(args, "cloud", None) == ALL:
         return _key_add_all(args, s)
     query = _query(args) if kind == "offers" else None            # a bad flag is refused before any call to the cloud
@@ -347,6 +345,28 @@ def _key_name(args) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}", name):
         raise ComputeError("--name must be 1 to 60 letters, digits, spaces, - _ or .")
     return name
+
+
+def _key_add_to(args, s: Style):
+    """The key on one machine labagent did not rent."""
+    from ..kinds.remote import parse_target
+    if args.cloud:
+        raise ComputeError("give --cloud or --to, not both")
+    if not 0 < args.port < 65536:
+        raise ComputeError("--port must be between 1 and 65535")
+    try:
+        user, host = parse_target(args.to)
+    except StepError as e:
+        raise ComputeError(str(e))
+    name = _key_name(args)
+    path = os.path.expanduser(args.file or keyfiles.default_key_file())
+    public, made = keyfiles.ensure_key(path, name)
+    added = keyfiles.authorize(user, host, args.port, path, args.login_key)
+    if args.json:
+        return _ok("ssh-key-to", target=args.to, port=args.port, fingerprint=providers.fingerprint_of(public), key_file=path, key_file_created=made, added=added)
+    port = f" -p {args.port}" if args.port != 22 else ""
+    return "\n".join([s("Added to " if added else "Already works on ", "bold") + s(args.to, "bold") + f"  {providers.fingerprint_of(public)}",
+                      "Checked with a login:", s(f"  ssh -i {shlex.quote(path)}{port} {args.to}", "cyan")])
 
 
 def _key_add_all(args, s: Style):

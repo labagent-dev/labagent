@@ -1,0 +1,12 @@
+# Is the machine healthy under load? About an hour with 1 to 4 GPUs, over two hours with 8.
+# 1. NVIDIA DCGM level 4: drives each GPU to its rated power, stresses the memory and PCIe, and more where NVIDIA allows it for the GPU model.
+# 2. labagent's own load: every result compared, for as long as you like (--param burn.minutes=60).
+name: burn
+description: Burn-in. NVIDIA DCGM level 4, then 15 minutes of checked matrix math. About an hour
+needs: {vram_gb: 8, disk_gb: 50}
+steps:
+  - use: diag
+    level: 4
+  - use: burn
+    image: vllm/vllm-openai:v0.36.0
+    minutes: 15
