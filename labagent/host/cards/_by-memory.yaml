@@ -1,0 +1,79 @@
+# Settings by GPU memory, like Ansible's group_vars. The first group whose `up_to_gb` the card stays under is used. A file for one card (next to this
+# one) goes on top of it. Memory is what nvidia-smi reports, in GB of 10^9 bytes: an "80 GB" H100 has 85.5.
+#
+# How the users were chosen: vLLM keeps every open request in GPU memory. What is left after the model decides how many fit, and more users than that
+# only measure the queue. tests/test_host_cards.py does the sum for every group.
+# hpl_gb: matrix for NVIDIA HPL, in GiB, where NVIDIA ships no input file for the card (hpl_sample). stream_elements: length of each of the three arrays of NVIDIA STREAM, 8 bytes each.
+- up_to_gb: 20
+  vars:
+    hpl_gb: 8
+    hpl_sample: ""
+    stream_elements: 200000000
+    llm_users: [1, 4]
+    models:
+      - &small
+        model: Qwen/Qwen3-4B                       # 16-bit, 8 GB
+        revision: 1cfa9a7208912126459214e8b04321603b3df60c
+        needs: {vram_gb: 15, disk_gb: 10}
+        goodput: {ttft_ms: 2000, tpot_ms: 100}
+        workloads:
+          - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 4, 16]}
+          - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 2]}
+- up_to_gb: 35
+  vars:
+    hpl_gb: 16
+    hpl_sample: ""
+    stream_elements: 400000000
+    llm_users: [1, 4, 8]
+    models:
+      - &qwen
+        model: Qwen/Qwen3-8B                       # dense, 16-bit, 16 GB
+        revision: b968826d9c46dd6066d109eabc6255188de91218
+        needs: {vram_gb: 24, disk_gb: 18}
+        goodput: {ttft_ms: 2000, tpot_ms: 100}     # MLPerf Inference's limits for Llama 3.1 8B
+        workloads:
+          - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 4, 8]}
+          - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 2]}
+- up_to_gb: 60
+  vars:
+    hpl_gb: 30
+    hpl_sample: ""
+    stream_elements: 1308622848                    # NVIDIA's own default
+    llm_users: [1, 8, 32]
+    models:
+      - <<: *qwen
+        workloads:
+          - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 16, 64]}
+          - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 4, 12]}
+- up_to_gb: 120
+  vars:
+    hpl_gb: 64
+    hpl_sample: ""
+    stream_elements: 1308622848
+    llm_users: [1, 8, 32]
+    models:
+      - <<: *qwen
+        workloads:
+          - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 16, 64]}
+          - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 16, 32]}
+      - &oss
+        model: openai/gpt-oss-120b                 # mixture of experts, 4-bit, 65 GB
+        revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+        needs: {vram_gb: 79, disk_gb: 72}
+        goodput: {ttft_ms: 3000, tpot_ms: 80}      # MLPerf Inference's limits for GPT-OSS-120B, server
+        workloads:
+          - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 16, 64]}
+          - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 4, 8]}
+- up_to_gb: 100000
+  vars:
+    hpl_gb: 120
+    hpl_sample: ""
+    stream_elements: 1308622848
+    llm_users: [1, 8, 32]
+    models:
+      - <<: *qwen
+        workloads: &full
+          - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 16, 64]}
+          - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 16, 64]}
+      - <<: *oss
+        workloads: *full

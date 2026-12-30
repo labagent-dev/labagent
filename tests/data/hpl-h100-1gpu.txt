@@ -1,0 +1,41 @@
+@@ run 1
+
+================================================================================
+HPL-NVIDIA 25.4.0  -- NVIDIA accelerated HPL benchmark -- NVIDIA
+================================================================================
+HPLinpack 2.1  --  High-Performance Linpack benchmark  --   October 26, 2012
+Written by A. Petitet and R. Clint Whaley,  Innovative Computing Laboratory, UTK
+Modified by Piotr Luszczek, Innovative Computing Laboratory, UTK
+Modified by Julien Langou, University of Colorado Denver
+================================================================================
+
+An explanation of the input/output parameters follows:
+T/V    : Wall time / encoded variant.
+[0;31m Prog= 99.99%	N_left=     4096	Time=  12.33	Time_left=   0.00	iGF=  3236.35	GF= 42318.47	iGF_per=  3236.35 	GF_per= 42318.47[0m
+[0;31m Prog= 100.00%	N_left=     3072	Time=  12.34	Time_left=   0.00	iGF=  2074.92	GF= 42276.85	iGF_per=  2074.92 	GF_per= 42276.85[0m
+[0;31m Prog= 100.00%	N_left=     2048	Time=  12.36	Time_left=   0.00	iGF=  1081.05	GF= 42234.90	iGF_per=  1081.05 	GF_per= 42234.90[0m
+================================================================================
+T/V                N    NB     P     Q         Time          Gflops (   per GPU)
+--------------------------------------------------------------------------------
+WC0            92160  1024     1     1        12.40       4.208e+04 ( 4.208e+04)
+
+HPL_pdgesv() start time Sun Jul  6 18:11:51 2025
+HPL_pdgesv() end time   Sun Jul  6 18:12:03 2025
+
+--------------------------------------------------------------------------------
+||Ax-b||_oo/(eps*(||A||_oo*||x||_oo+||b||_oo)*N)=   0.000937720 ...... PASSED
+||Ax-b||_oo  . . . . . . . . . . . . . . . . . = 0.0000000015069475
+||A||_oo . . . . . . . . . . . . . . . . . . . = 23224.8618729176305351
+||x||_oo . . . . . . . . . . . . . . . . . . . = 6.7626587476768298
+||b||_oo . . . . . . . . . . . . . . . . . . . = 0.4999971270813580
+================================================================================
+
+Finished      1 tests with the following results:
+              1 tests completed and passed residual checks,
+              0 tests completed and failed residual checks,
+              0 tests skipped because of illegal input values.
+--------------------------------------------------------------------------------
+
+End of Tests.
+================================================================================
+Job finished at: 2025-07-06T14:12:05

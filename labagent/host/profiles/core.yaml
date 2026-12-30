@@ -1,16 +1,15 @@
-# The run to publish: one machine, measured with the official tools, the same way everywhere. Compare results only when their comparison id is the same.
-# One H100 or bigger: about 3 to 4 hours. 8 GPUs: longer, because NVIDIA's diagnostics take up to 35 minutes and the NCCL image is 10 GB more.
+# The run to publish: one machine, measured with the official tools. The settings follow the card (labagent/host/cards/), so every H100 on every cloud
+# gets the same test. Compare results only when their comparison id is the same.
 # 1. SemiAnalysis ClusterMAX audit and labagent's own security check. Read only, the findings stay private.
-# 2. NVIDIA DCGM level 3, NVIDIA nvbandwidth, NVIDIA's NCCL all-reduce (two GPUs or more).
-# 3. labagent's own part: CPU, RAM, disk, network, then 15 minutes of matrix math with every result checked.
-# 4. Two models on ONE GPU, so a machine with 1 GPU and one with 8 compare per card. vLLM serves, NVIDIA AIPerf measures.
-#    The load follows SemiAnalysis InferenceX: 8,192 tokens in and 1,024 out, 10 requests and 2 warm-ups for each user, no pauses. Theirs vary each
-#    length between 80% and 100%, ours are all 100%, and the models differ, so do not put these numbers next to InferenceX's.
-#    `goodput` is the slowest answer that counts as fast enough. The limits are those of MLPerf Inference: Llama 3.1 8B for the 8B model, and
-#    GPT-OSS-120B (server) for the other. This is not an MLPerf result.
+# 2. NVIDIA: DCGM level 3, nvbandwidth, NCCL (two GPUs or more), STREAM (GPU memory), HPL (64-bit math over all GPUs), 15 minutes at rated power.
+# 3. CPU, RAM, disk and network with sysbench, fio and downloads, because NVIDIA has no tool for these on x86.
+# 4. Models on ONE GPU, so a machine with 1 GPU and one with 8 compare per card. vLLM serves, NVIDIA AIPerf measures. Which models and how many users:
+#    `models` of the card. The load follows SemiAnalysis InferenceX: 8,192 tokens in and 1,024 out, 10 requests and 2 warm-ups for each user, no
+#    pauses. Theirs vary each length between 80% and 100%, ours are all 100%, and the models differ, so do not put these numbers next to InferenceX's.
+#    `goodput` is the slowest answer that counts as fast enough. The limits are those of MLPerf Inference. This is not an MLPerf result.
 name: core
-description: The run to publish. ClusterMAX audit, DCGM level 3, nvbandwidth, NCCL, burn-in, two models with AIPerf. 3 to 4 hours
-needs: {vram_gb: 8, disk_gb: 40}
+description: The run to publish. ClusterMAX audit, then NVIDIA DCGM, nvbandwidth, NCCL, STREAM, HPL and AIPerf. 3 to 5 hours
+needs: {vram_gb: 8, disk_gb: 90}
 metrics: true
 steps:
   - use: security
@@ -19,40 +18,24 @@ steps:
     level: 3
   - use: nvbandwidth
   - use: nccl
+    when: gpu_count >= 2
+  - use: stream
+    elements: "{{ stream_elements }}"
+  - use: hpl
+    sample: "{{ hpl_sample }}"
+    mem_gib: "{{ hpl_gb }}"
+  - use: power
+    minutes: 15
   - use: system
     image: vllm/vllm-openai:v0.36.0
-  - use: burn
-    image: vllm/vllm-openai:v0.36.0
-    minutes: 15
-  - use: vllm                         # dense, 16-bit. 16 GB: fits every card from 24 GB
+    gpu: false
+  - use: vllm
+    loop: "{{ models }}"            # each entry adds its model, revision, needs, goodput and workloads
     image: vllm/vllm-openai:v0.36.0
     client: aiperf
-    model: Qwen/Qwen3-8B
-    revision: b968826d9c46dd6066d109eabc6255188de91218
-    needs: {vram_gb: 24, disk_gb: 18}
     on_failure: continue
     gpus: 1
     args: {max-model-len: 10240}
-    workloads: &work
-      - {name: chat, input_tokens: 1024, output_tokens: 1024}
-      - {name: document, input_tokens: 8192, output_tokens: 1024}
-    concurrency: [1, 16, 64]
     requests_per_user: 10
     warmups_per_user: 2
-    goodput: {ttft_ms: 2000, tpot_ms: 100}
-    repeats: 3
-  - use: vllm                         # mixture of experts, 4-bit. 65 GB: 80 GB cards and up
-    image: vllm/vllm-openai:v0.36.0
-    client: aiperf
-    model: openai/gpt-oss-120b
-    revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
-    needs: {vram_gb: 79, disk_gb: 72}
-    on_failure: continue
-    gpus: 1
-    args: {max-model-len: 10240}
-    workloads: *work
-    concurrency: [1, 16, 64]
-    requests_per_user: 10
-    warmups_per_user: 2
-    goodput: {ttft_ms: 3000, tpot_ms: 80}
     repeats: 3

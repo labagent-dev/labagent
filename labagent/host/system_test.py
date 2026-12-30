@@ -261,16 +261,17 @@ tell("memory", memory)
 tell("disk", disk)
 tell("network", network)
 tell("software", software)
-try:
-    import torch
-    count = FAKE or torch.cuda.device_count()
-except Exception as e:
-    count = 0
-    say(test="gpu", error=str(e)[:300])
-if not count:
-    say(test="gpu", error="PyTorch finds no GPU")
-for k in range(count):
-    tell("gpu", lambda: gpu(k))
-if count > 1:
-    tell("links", lambda: links(count))
+if "gpu" not in SKIP:
+    try:
+        import torch
+        count = FAKE or torch.cuda.device_count()
+    except Exception as e:
+        count = 0
+        say(test="gpu", error=str(e)[:300])
+    if not count:
+        say(test="gpu", error="PyTorch finds no GPU")
+    for k in range(count):
+        tell("gpu", lambda: gpu(k))
+    if count > 1:
+        tell("links", lambda: links(count))
 say(done=True)

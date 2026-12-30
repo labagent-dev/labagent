@@ -1,0 +1,21 @@
+# Acceptance test for a full B200 node: 8 GPUs. Everything here is NVIDIA's own test. Run it on a new node, or after a repair, before `b200-node`.
+# 1. DCGM level 4. NVIDIA says up to 2.25 hours with 8 GPUs. On the B200 it includes the pulse test.
+# 2. All 8 GPUs at rated power together, for an hour: power supplies, cooling and clocks. Watch it live in Grafana.
+# 3. While the node is hot: five NCCL tests over NVSwitch with every value checked, then HPL 10 times, each answer checked.
+# This is not NVIDIA's server qualification (NVQual).
+name: b200-burn
+description: Acceptance test for a full 8x B200 node. DCGM level 4, an hour at rated power, NCCL, HPL 10 times. About 4 hours
+needs: {gpus: 8, card: nvidia-b200, disk_gb: 50}
+metrics: true
+steps:
+  - use: diag
+    level: 4
+  - use: power
+    minutes: 60
+  - use: nccl
+    tests: [all_reduce, all_gather, reduce_scatter, alltoall, sendrecv]
+    max_bytes: 16G
+  - use: hpl
+    sample: "{{ hpl_sample }}"
+    mem_gib: "{{ hpl_gb }}"
+    repeats: 10

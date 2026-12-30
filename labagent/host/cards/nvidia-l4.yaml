@@ -1,0 +1,4 @@
+# NVIDIA L4: slow 64-bit math by design, so HPL gets a small matrix. The DCGM power test is the real load
+match: ["NVIDIA L4"]
+memory_gb: 24.2
+vars: {}

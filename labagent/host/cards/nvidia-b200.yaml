@@ -1,0 +1,13 @@
+# NVIDIA B200. HPL uses the input files NVIDIA ships for it: HPL-B200-8GPUs.dat fills about 160 GiB of each GPU.
+match: ["NVIDIA B200"]
+memory_gb: 192.3
+vars: {hpl_sample: HPL-B200, hpl_gb: 150}
+references:                    # MIT's Office of Research Computing: HPL with HPC Benchmarks 25.04, NCCL as the mean of 10 nodes at 16 GiB
+  - name: "NVIDIA B200"
+    gpus: 1
+    source: https://github.com/mit-orcd/orcd-benchmarks/blob/main/b200-nodes/results/hpl-b200.md
+    values: {hpl_tflops_per_gpu: 34.8}
+  - name: "NVIDIA B200"
+    gpus: 8
+    source: https://github.com/mit-orcd/orcd-benchmarks
+    values: {hpl_tflops_per_gpu: 34.4, nccl_all_reduce_gb_s: 839.4, nccl_all_gather_gb_s: 681.6, nccl_alltoall_gb_s: 658.1}

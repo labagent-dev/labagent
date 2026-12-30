@@ -1,0 +1,7 @@
+# NVIDIA H100. The group for its memory fits. HPL uses the input file NVIDIA ships for the DGX H100.
+match: ["NVIDIA H100 80GB HBM3", "NVIDIA H100 PCIe", "NVIDIA H100 NVL"]
+memory_gb: 85.5
+vars: {hpl_sample: HPL}
+references:                    # published runs of the same tools. HPC Benchmarks 25.04, memory with ECC off (ECC lowers it)
+  - {name: "NVIDIA H100 80GB HBM3", gpus: 1, source: "https://github.com/KempnerInstitute/nvidia-hpc-benchmarks", values: {hpl_tflops_per_gpu: 42.08, stream_triad_gb_s: 3127}}
+  - {name: "NVIDIA H100 80GB HBM3", gpus: 4, source: "https://github.com/KempnerInstitute/nvidia-hpc-benchmarks", values: {hpl_tflops_per_gpu: 42.1}}
