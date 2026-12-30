@@ -113,7 +113,7 @@ class Box(Machine):
         (self.bodies / "result.json").write_text(json.dumps(self.result))
         self.stub("docker", f"""echo "$*" >>'{self.log}'
 case "$*" in
-  *query_range*GPU_TEMP*|*query_range*POWER_USAGE*) cat "$BODIES/range.json"; exit {self.range_rc};;
+  *query_range*GPU_TEMP*|*query_range*BOARD_POWER_WATTS*) cat "$BODIES/range.json"; exit {self.range_rc};;
   *query_range*) echo '{{"status":"success","data":{{"result":[]}}}}';;
   *"query?query"*) echo '{{"value":[1,"2"]}}';;
   create*labagent-grafana*) exit {self.grafana_rc};;
@@ -204,7 +204,7 @@ def test_a_full_run_on_one_a6000_writes_a_result_and_a_report(m, tmp_path, capsy
     assert top["draft"] is True and top["draft_reason"] == "fewer than 3 repeats"
     assert "labagent audit user@address --profile qwen3-8b --param vllm.client=vllm --param vllm.concurrency=1 --param vllm.repeats=2" in md
     shown = capsys.readouterr().out
-    assert "Passed" in shown and "$/1M out" in shown and "3.681" in shown and "Example Cloud" in shown
+    assert "No fault found" in shown and "Passed" not in shown and "$/1M out" in shown and "3.681" in shown and "Example Cloud" in shown
     assert "|--" not in shown and "**" not in shown and "sha256" not in shown      # a table for people, not Markdown
     assert max(map(len, shown.splitlines())) <= 110
     assert len(list((out / "raw").glob("*run*.json"))) == 2
@@ -225,7 +225,7 @@ def test_a_model_that_does_not_load_shows_vllms_own_last_lines_and_cleans_up(m, 
     rc, doc, _ = go(m, tmp_path, *FAST)
     assert rc == 1 and doc["status"] == "failed" and "CUDA out of memory" in doc["error"]
     said = capsys.readouterr()
-    assert "rm -f labagent-bench" in m.log.read_text() and "Failed" in said.out and "CUDA out of memory" in said.err
+    assert "rm -f labagent-bench" in m.log.read_text() and "Did not finish" in said.out and "CUDA out of memory" in said.err
 
 
 def test_failed_requests_make_the_run_fail(m, tmp_path):
@@ -327,7 +327,7 @@ def test_a_burn_run_reports_every_gpu_and_removes_its_container(m, tmp_path):
     log = m.log.read_text()
     assert "BURN_MINUTES=15" in log and log.count("rm -f labagent-bench\n") == 2
     md = (out / "report.md").read_text()
-    assert "Matrix math for 15 minutes" in md and "| targeted_power | pass |" in md and "| pulse_test | not run on this GPU |" in md and "no wrong results" in md and "RTX A6000: 15-minute burn-in test" in md and "192.0.2.1" not in md
+    assert "Matrix math for 15 minutes" in md and "Under 75% of the target is a fault | no fault found |" in md and "| pulse test | - | not run on this GPU |" in md and "no wrong results" in md and "RTX A6000: 15-minute burn-in test" in md and "192.0.2.1" not in md
 
 
 def test_the_burn_profile_runs_dcgm_level_4_from_nvidias_image_and_installs_nothing(m, tmp_path):
@@ -502,7 +502,7 @@ def test_only_a_complete_repeated_result_is_not_a_draft():
 
 def test_a_report_of_a_run_that_never_reached_the_gpu():
     doc = {"steps": [], "error": "no login", "status": "failed", "started_at": "2026-01-01T00:00:00+00:00", "profile": {"name": "x"}, "test_id": "1", "labagent": "0"}
-    assert "did not finish" in report.markdown(doc) and "Failed" in report.text(doc, Console(io.StringIO(), "never"))
+    assert "did not finish" in report.markdown(doc) and "Did not finish" in report.text(doc, Console(io.StringIO(), "never"))
 
 
 # ---- the speed of the machine, several models, several profiles ----
@@ -662,7 +662,8 @@ def test_both_load_generators_measure_the_same_server(m, tmp_path, capsys):
     assert "measured with NVIDIA AIPerf" in md and "aiperf:0.15.0" in md and "chat, AIPerf" in shown
     assert "40 output tokens per second" in md.split("---\n")[1]                       # the headline is from the first tool, not the better one
     log = m.log.read_text()
-    assert log.count("run -d --name labagent-bench") == 2 and "--network container:labagent-bench" in log and " -p " not in log    # DCGM and one server
+    assert log.count("run -d --name labagent-bench") == 2 and "--network container:labagent-bench" in log    # DCGM and one server
+    assert log.count(" -p ") == log.count(" -p 127.0.0.1:19800:8000 ") == 1             # only this machine can reach it: Prometheus reads the server there
     line = next(l for l in log.splitlines() if "run --name labagent-aiperf" in l)
     assert "/snapshots/b968826d9c46dd6066d109eabc6255188de91218" in line and "--concurrency 1 --request-count 10" in line and "ignore_eos:true temperature:0" in line
     assert len(list((out / "raw").glob("*aiperf*run*.json"))) == 2
@@ -703,6 +704,17 @@ def test_metrics_are_recorded_next_to_the_burn_and_saved(m, tmp_path, capsys):
     assert (out / "metrics.svg").read_text().startswith("<svg") and "Prometheus" in (out / "report.md").read_text()
     assert log.count("rm -f -v oldm") == 2 and log.index("create --name labagent-grafana") < log.index("cloud-native/dcgm") < log.index("query_range")
     assert " -p " not in log and "0.0.0.0" not in log                       # nothing is open to the network
+    script = next(s for s in m.scripts if "create --name labagent-grafana" in (s or ""))
+    assert all(f"get {name} {url} {digest}" in script for name, url, digest in metrics.DASHBOARDS) and "job_name: vllm" in script
+    # The dashboards cannot be fetched here: a warning, and the readings are recorded all the same
+    assert "no dashboard for nvidia-dcgm vllm" in err and "could not open the tunnel" in err
+
+
+def test_the_csv_has_the_units_its_columns_name():
+    say = lambda key, v: f"@@ {key}\n" + json.dumps({"data": {"result": [{"metric": {"gpu": "0"}, "values": [[1000, v]]}]}}) + "\n"      # noqa: E731
+    rows = metrics.read(say("clock_mhz", "2.52e+09") + say("gpu_busy_pct", "0.97") + say("memory_used_mib", "1073741824") + say("pcie_to_gpu_gb_s", "25000000000"))
+    got = rows[(1000, 0)]
+    assert [round(got[k], 3) for k in ("clock_mhz", "gpu_busy_pct", "memory_used_mib", "pcie_to_gpu_gb_s")] == [2520, 97, 1024, 25]
 
 
 def test_the_profile_decides_about_metrics_and_a_flag_wins(m, tmp_path, capsys):
@@ -932,3 +944,14 @@ def test_what_is_done_is_saved_after_every_step(m, tmp_path, monkeypatch):
     rc, _, out = go(m, tmp_path, *CORE)
     assert rc == 0 and [s["use"] for s in seen[0][0]["steps"]] == ["security", "cmax", "diag", "nvbandwidth", "stream"] and "Triad" in seen[0][1]
     assert not (out / "unfinished.json").exists()
+
+
+def test_the_report_says_what_was_found_and_what_counts_as_good():
+    steps = [{"use": "diag", "level": 2, "status": "warn", "summary": "2 tests passed, warnings: software (persistence mode is off)", "tests": {"software": "warn", "memory": "pass", "pcie": "pass"}},
+             {"use": "nvbandwidth", "status": "ok", "summary": "every test passed"}, {"use": "stream", "status": "ok", "summary": "264.2 GB/s (triad)"},
+             {"use": "hpl", "status": "ok", "summary": "0.4111 TFLOPS in 64-bit"}, {"use": "power", "minutes": 60, "status": "fail", "summary": "GPU 0 stayed under its power target"}]
+    said = ["\n".join(report._outcome(s)) for s in steps]
+    assert said[0] == "**Needs a look.** DCGM ran 3 tests and found no fault in the hardware. To look at: software (persistence mode is off).\n"
+    assert "What counts as good" in said[1] and "31.5 GB/s" in said[1] and "under 16" in said[3]
+    assert said[4].startswith("**Fault found.** GPU 0 stayed under its power target.") and "75%" in said[4]
+    assert not any("passed" in x or "**ok**" in x for x in said)

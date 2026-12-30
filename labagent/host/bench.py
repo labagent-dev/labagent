@@ -13,7 +13,7 @@ from pathlib import Path
 from shlex import quote
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import check, metrics, profile as profiles, security, specs
+from . import agentx, check, metrics, profile as profiles, security, specs
 from .profile import CLIENTS, VLLM_CUDA12, VLLM_IMAGE
 
 BOX = "labagent-bench"
@@ -120,13 +120,13 @@ def pull_script(step: Dict[str, Any], docker: str) -> str:
 
 def serve_script(step: Dict[str, Any], docker: str, gpus: int, token: bool = False) -> str:
     device = "all" if step["gpus"] == "all" else '"device=' + ",".join(map(str, range(gpus))) + '"'
-    serve = ["serve", step["model"], "--host", "127.0.0.1", "--port", "8000", "--tensor-parallel-size", str(gpus), "--seed", str(step["seed"]),
+    serve = ["serve", step["model"], "--host", "0.0.0.0", "--port", "8000", "--tensor-parallel-size", str(gpus), "--seed", str(step["seed"]),
              "--no-enable-prefix-caching"]                      # repeats send the same prompts: a cache would make every repeat but the first look fast
     if step["revision"]:
         serve += ["--revision", step["revision"]]
     # The token goes in through a pipe, never on a command line.
     pre, env = ('printf \'HF_TOKEN=%s\\n\' "$HF_TOKEN" | ', " --env-file /dev/stdin") if token else ("", "")
-    return (f"{pre}{docker} run -d --name {BOX} --label labagent=bench --gpus {quote(device)} --ipc=host{env} {_gpu_env(step['image'])}-e HF_HOME=/hf -v {quote(step['cache'])}:/hf "
+    return (f"{pre}{docker} run -d --name {BOX} --label labagent=bench {metrics.PUBLISH} --gpus {quote(device)} --ipc=host{env} {_gpu_env(step['image'])}-e HF_HOME=/hf -v {quote(step['cache'])}:/hf "
             f"--entrypoint vllm {quote(step['image'])} {' '.join(quote(a) for a in serve + _flags(step['args']))}\n")
 
 
@@ -655,7 +655,7 @@ class Bench:
         self.findings, self.table = None, None                  # type: ignore[assignment]  # private: never part of what play() returns
         self.profile, self._run, self.log, self.price, self.force, self.token = profile, run, log, price, force, token
         self.sleep, self.clock, self.raw = sleep, clock, {}      # type: ignore[assignment]
-        self.room_seen = False
+        self.room_seen = self.fetching = False
         self.docker, self.facts = "docker", {}                  # type: ignore[assignment]
 
     def _must(self, script: str, what: str, timeout: int) -> str:
@@ -670,6 +670,7 @@ class Bench:
     def play(self) -> Dict[str, Any]:
         """Always returns what was measured, also when a step fails: `error` then says why."""
         doc: Dict[str, Any] = {"status": "ok", "error": None, "steps": []}
+        self.doc = doc
         try:
             self.log("check: read the machine's state")
             before = doc["host"] = self._check()
@@ -717,7 +718,7 @@ class Bench:
                     continue
                 if out["status"] == "fail" and not self.force:
                     raise BenchError(f"step {step['use']} failed: {out.get('summary', 'see the result')}")
-            models = [s for s in doc["steps"] if s["use"] == "vllm"]
+            models = [s for s in doc["steps"] if s["use"] in ("vllm", "agentx")]
             if models and all(s["status"] == "skip" for s in models):
                 raise BenchError("no model of this profile fits on this machine. " + models[0]["summary"])
             self.log("check: look for GPU errors the load caused")
@@ -725,6 +726,8 @@ class Bench:
         except ValueError as e:                                 # BenchError, or the check's CollectError
             doc["error"] = str(e)
         finally:
+            if self.fetching:
+                self._stop_fetch()
             if self.watch:
                 self._recorded(doc)
         states = [s["status"] for s in doc["steps"]] + [doc.get("after", {}).get("status", "ok")]
@@ -733,13 +736,18 @@ class Bench:
 
     def _record(self, doc: Dict[str, Any]) -> None:
         """Start the exporter, Prometheus and Grafana. The bench is what matters: without them it goes on."""
-        self.log("metrics: start NVIDIA's exporter, Prometheus and Grafana (about 1 GB to download the first time)")
+        self.log("metrics: start NVIDIA's exporter, the node exporter, Prometheus and Grafana (about 1 GB to download the first time)")
         doc["metrics"] = {"status": "unknown", "every_s": metrics.EVERY_S, "images": metrics.IMAGES}
         try:
-            now = int(_kv(self._must(metrics.start_script(self.docker), "starting the metrics", 1200))["now"])
+            said = _kv(self._must(metrics.start_script(self.docker), "starting the metrics", 1200))
+            now = int(said["now"])
         except (ValueError, KeyError) as e:
             self.log(f"  warning: no metrics in this run. {e}")
             return
+        if said.get("missing"):
+            self.log(f"  warning: no dashboard for {said['missing'].strip()}: the download failed or the file changed. The readings are recorded all the same")
+        if said.get("device_only"):
+            self.log("  warning: no profiling readings (tensor cores, PCIe traffic): NVIDIA's exporter did not start with them")
         self.recording = (now, self.clock())
         self.watch()
 
@@ -787,8 +795,8 @@ class Bench:
         if card and profiles.card_vars(self.facts)["card"] != card or count and len(gpus) != count:
             raise BenchError(f"this profile is for {count or 'any number of'} x {card or 'any card'}, and this machine has {len(gpus)} x {gpus[0]['name'] if gpus else 'no GPU'}")
         for s in self.profile["steps"]:
-            if s["use"] in ("vllm", "burn") and gpus and not s.get("needs"):
-                n = self._gpus(s) if s["use"] == "vllm" else len(gpus)
+            if s["use"] in ("vllm", "agentx", "burn") and gpus and not s.get("needs"):
+                n = self._gpus(s) if s["use"] != "burn" else len(gpus)
                 have = sum(g["memory_mib"] or 0 for g in gpus[:n]) * 1024 ** 2 / 1e9
                 if need and have < need:
                     raise BenchError(f"this profile needs {need} GB of GPU memory and {n} GPU{'s' if n > 1 else ''} here have {have:.0f} GB")
@@ -1043,9 +1051,7 @@ class Bench:
     def _vllm(self, step, out, i) -> None:
         d, n = self.docker, self._gpus(step)
         out.update(model=step["model"], image=step["image"], gpus=n, args=step["args"], goodput=step["goodput"], results=[])
-        have = sum(g["memory_mib"] or 0 for g in self.facts["gpus"][:n]) * 1024 ** 2 / 1e9
-        if have < step["needs"].get("vram_gb", 0) and not self.force:
-            raise DoesNotFit(f"{step['model']} needs {step['needs']['vram_gb']} GB of GPU memory, and {n} GPU{'s' if n > 1 else ''} here have {have:.0f} GB")
+        self._fits(step, n)
         self._image(step, out)
         try:
             self.log(f"vllm: download and load {step['model']} on {n} GPU{'s' if n > 1 else ''}")
@@ -1068,6 +1074,140 @@ class Bench:
             self._clean("vllm")
         if any(r["status"] == "fail" for r in out["results"]):
             out.update(status="fail", summary="some requests failed")
+
+    def _fits(self, step, n: int) -> None:
+        have = sum(g["memory_mib"] or 0 for g in self.facts["gpus"][:n]) * 1024 ** 2 / 1e9
+        if have < step["needs"].get("vram_gb", 0) and not self.force:
+            raise DoesNotFit(f"{step['model']} needs {step['needs']['vram_gb']} GB of GPU memory, and {n} GPU{'s' if n > 1 else ''} here have {have:.0f} GB")
+
+    def _with_token(self, script: str) -> str:
+        return (f"HF_TOKEN={quote(self.token)}\n" if self.token else "") + script
+
+    def _fetch(self, step, out, i) -> None:
+        """Start the big downloads and go on with tests that use neither the disk nor the network."""
+        later = self.profile["steps"][i + 1:]
+        models = [s for s in later if s["use"] in ("agentx", "vllm")]
+        images = [s["image"] for s in later if s.get("image")]
+        need, free = self.profile["needs"].get("disk_gb"), int(_kv(self._must(prepare_script({"image": models[0]["image"], "cache": models[0]["cache"]}, self.docker), "preparing Docker", 120)).get("free_kb") or 0) * 1024 / 1e9
+        if need and free < need and not self.force:
+            raise BenchError(f"{free:.0f} GB free where Docker keeps its files, and this profile needs {need} GB. Rent the machine with a bigger disk")
+        self.room_seen = True
+        out.update(models=[m["model"] for m in models], summary="started, and it goes on during the next steps")
+        self.log(f"fetch: download {', '.join(m['model'] for m in models)} in the background")
+        self.fetching = True
+        self._must(self._with_token(agentx.fetch_script(images, models, self.docker)), "starting the download", 120)
+
+    def _fetched(self, step, out, i) -> None:
+        self.log("fetched: wait until the download is done")
+        began = self.clock()
+        state = self._until(agentx.fetch_state_script(), 0, "download", step["timeout_min"])
+        text = self._must(agentx.fetch_result_script(), "reading the download's result", 120)
+        self.raw[f"{i}-fetched.txt"] = text
+        rc, models, log = agentx.read_fetch(text)
+        out.update(waited_seconds=round(self.clock() - began), downloads=models)
+        if state != "done" or rc:
+            raise BenchError(f"the download failed ({ {1: 'an image', 2: 'the model', 3: 'the load generator', 4: 'an image'}.get(rc, 'it stopped')}):\n{_tail(log)}")
+        self._stop_fetch()
+        out["summary"] = ". ".join(f"{m['model']}: {m['gb']:,.0f} GB in {m['seconds'] / 60:.0f} minutes" + (f", {m['mbit_s'] / 1000:.1f} Gbit/s" if m["mbit_s"] else "") for m in models)
+        self.log(f"  {out['summary']}")
+
+    def _stop_fetch(self) -> None:
+        self.fetching = False
+        try:
+            self._run(agentx.fetch_stop_script(self.docker), 180)
+        except ValueError:
+            self.log(f"  warning: the download may still run. On the machine: {self.docker} rm -f {agentx.FETCH}")
+
+    def _agentx(self, step, out, i) -> None:
+        """AgentX: a new server for every number of users, so no run starts with the cache of the one before."""
+        d, n = self.docker, self._gpus(step)
+        out.update(model=step["model"], model_revision=step["revision"], image=step["image"], gpus=n, args=step["args"], env=step["env"], harness=step["harness"], dataset=step["dataset"], prices=step["prices"], results=[])
+        self._fits(step, n)
+        self._image(step, out)
+        self.log("agentx: prepare the load generator")
+        self._must(agentx.build_script(agentx.client_image(step["harness"]), d), "installing AgentX", 1800)
+        if step["accuracy"]:
+            self._must(agentx.build_script(agentx.EVAL_IMAGE, d), "installing the accuracy check", 1800)
+            self._accuracy(step, out, i, n)
+            self._keep()
+        for point in step["points"]:
+            users, args = point["users"], point.get("args") or {}
+            self.log(f"agentx: {users} coding agents at once, {point['minutes']} minutes and the warm-up before it")
+            try:
+                ready = self._serve(step, n, args)
+                port, dp = 8000, agentx.ranks(step, args)
+                if step["router"] and dp > 1:
+                    self._must(agentx.router_script(step, d, dp), "starting the router", 300)
+                    port = 8080
+                got, export = self._client(step, agentx.client_image(step["harness"]), agentx.load_command(step, users, point["minutes"], port), point["minutes"], f"{i}-agentx-{users}")
+            except BenchError as e:                             # one number of users that fails must not cost the others
+                self.log(f"  failed: {e}")
+                self.raw[f"{i}-agentx-{users}-error.txt"] = str(e) + "\n"
+                out["results"].append(agentx.failed(point, str(e).splitlines()[0].rstrip(":")))
+                continue
+            finally:
+                self._stop_agentx()
+            if export:
+                self.raw[f"{i}-agentx-{users}.json"] = export
+            row = agentx.row(step, point, got, n, ready, self.price if step["cost"] else None)
+            out["results"].append(row)
+            self._keep()
+            self.log(f"  {row['status']}: {row.get('output_tok_s')} output tokens/s, {row.get('user_tok_s_p50')} for each user, first token {row.get('ttft_ms_p50')} ms (p50)" + (f". {row['note']}" if row.get("note") else ""))
+        bad = [r for r in out["results"] if r["status"] == "fail"]
+        if bad:
+            out.update(status="fail", summary=". ".join(f"{r['concurrency']} users: {r['note']}" for r in bad))
+        elif (out.get("accuracy") or {}).get("status") == "fail":
+            out.update(status="fail", summary=out["accuracy"]["summary"])
+        elif step["revision"] and step["points"]:
+            self._against(out, {f"{agentx.key(step['model'])}_{r['concurrency']}_users_output_tok_s_per_gpu": r["output_tok_s_per_gpu"] for r in out["results"] if r["minutes"] >= agentx.FULL_MINUTES})
+
+    def _keep(self) -> None:
+        if self.save:
+            self.save(self.doc)
+
+    def _serve(self, step, n: int, args: Dict[str, Any]) -> int:
+        """Start the server and wait. Returns the seconds it took: how long a customer waits for a cold start."""
+        began = self.clock()
+        self._must(self._with_token(agentx.serve_script(step, self.docker, n, _flags, args, bool(self.token))), "starting vLLM", 180)
+        self._wait(step, began)
+        ready = round(self.clock() - began)
+        self.log(f"  the server is ready after {ready} s")
+        return ready
+
+    def _client(self, step, image: str, command: List[str], minutes: int, name: str) -> Tuple[Dict[str, Any], str]:
+        d = self.docker
+        self._must(agentx.run_script(step, d, image, command), "starting the load", 180)
+        state = self._until(agentx.state_script(d), minutes, "load generator", minutes * 2 + 90)        # the warm-up may take up to 30 minutes
+        if state == "server-stopped":
+            tail = self._run(f"{d} logs --tail 60 {agentx.SERVER} 2>&1\n", 120)[1]
+            self.raw[f"{name}-server.txt"] = tail
+            raise BenchError(f"the server stopped under the load. Its last lines:\n{_tail(tail, 25)}")
+        text = self._must(agentx.result_script(d), "reading the result", 600)
+        got, export = agentx.read(text)
+        self.raw[f"{name}.txt"] = text.partition("\n@@ export\n")[0]
+        if got is None:
+            raise BenchError(f"the load generator ended without a result. Its last lines:\n{_tail(text, 25)}")
+        return got, export
+
+    def _accuracy(self, step, out, i, n: int) -> None:
+        """Fast and wrong is worth nothing: school math on the same server settings, with real tokens."""
+        self.log(f"agentx: accuracy check, {step['accuracy']['questions']} questions of GSM8K")
+        try:
+            self._serve(step, n, step["accuracy"].get("args") or {})
+            got, _ = self._client(step, agentx.EVAL_IMAGE, agentx.eval_command(step), 0, f"{i}-accuracy")
+            out["accuracy"] = agentx.read_score(got, step)
+        except BenchError as e:
+            out["accuracy"] = {"test": "GSM8K", "status": "unknown", "summary": str(e).splitlines()[0].rstrip(":")}
+            self.raw[f"{i}-accuracy-error.txt"] = str(e) + "\n"
+        finally:
+            self._stop_agentx()
+        self.log(f"  {out['accuracy']['status']}: {out['accuracy']['summary']}")
+
+    def _stop_agentx(self) -> None:
+        try:
+            self._run(agentx.stop_script(self.docker), 300)
+        except ValueError:
+            self.log(f"  warning: could not remove the containers. On the machine: {self.docker} rm -f {agentx.CLIENT} {agentx.ROUTER} {agentx.SERVER}")
 
     def _aiperf_image(self, step, out) -> None:
         self.log(f"aiperf: get the image {step['aiperf_image']} (0.5 GB)")
@@ -1104,6 +1244,21 @@ class Bench:
         self.log(f"  {row['output_tok_s']} output tokens/s, first token {row['ttft_ms_p50']} ms (p50)")
 
 
+def _plan_agentx(s: Dict[str, Any], n: int) -> List[Tuple[str, str]]:
+    image, d = agentx.client_image(s["harness"]), "docker"
+    parts = [("agentx: image", pull_script(s, d)), ("agentx: the load generator", agentx.build_script(image, d))]
+    if s["accuracy"]:
+        parts += [("agentx: the accuracy check", agentx.build_script(agentx.EVAL_IMAGE, d)), ("agentx: server for the accuracy check", agentx.serve_script(s, d, n, _flags, s["accuracy"].get("args") or {})),
+                  ("agentx: accuracy", agentx.run_script(s, d, agentx.EVAL_IMAGE, agentx.eval_command(s)))]
+    for p in s["points"]:
+        args = p.get("args") or {}
+        routed = s["router"] and agentx.ranks(s, args) > 1
+        parts += [(f"agentx: a new server for {p['users']} users", agentx.stop_script(d) + agentx.serve_script(s, d, n, _flags, args))]
+        parts += [("agentx: router", agentx.router_script(s, d, agentx.ranks(s, args)))] if routed else []
+        parts += [(f"agentx: {p['users']} users, {p['minutes']} minutes", agentx.run_script(s, d, image, agentx.load_command(s, p["users"], p["minutes"], 8080 if routed else 8000)))]
+    return parts + [("agentx: result and clean up", agentx.result_script(d) + agentx.stop_script(d))]
+
+
 def plan(profile: Dict[str, Any], record: bool = False, gpus: int = 1) -> str:
     """Every command of the profile, for --dry-run. Whether docker needs sudo is known only on the machine."""
     parts = [("check (read only)", "# labagent/host/collect.sh: the same as `labagent audit`\n")]
@@ -1131,6 +1286,13 @@ def plan(profile: Dict[str, Any], record: bool = False, gpus: int = 1) -> str:
         elif s["use"] == "system":
             parts += [("system: prepare", prepare_script(s, "docker")), ("system: image", pull_script(s, "docker")), ("system: speed tests", system_script(s, "docker")),
                       ("system: clean up", cleanup_script("docker"))]
+        elif use == "fetch":
+            later = profile["steps"][profile["steps"].index(s) + 1:]
+            parts.append(("fetch: download in the background", agentx.fetch_script([x["image"] for x in later if x.get("image")], [x for x in later if x["use"] in ("agentx", "vllm")], "docker")))
+        elif use == "fetched":
+            parts += [("fetched: is it done? (asked until it is)", agentx.fetch_state_script()), ("fetched: result and clean up", agentx.fetch_result_script() + agentx.fetch_stop_script("docker"))]
+        elif use == "agentx":
+            parts += _plan_agentx(s, gpus if s["gpus"] == "all" else s["gpus"])
         elif s["use"] == "burn":
             parts += [("burn: prepare", prepare_script(s, "docker")), ("burn: image", pull_script(s, "docker")),
                       (f"burn: {s['minutes']} minutes", burn_script(s, "docker")), ("burn: clean up", cleanup_script("docker"))]

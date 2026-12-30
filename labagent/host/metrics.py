@@ -1,7 +1,8 @@
 """`labagent audit --metrics`: record the GPUs with Prometheus while a bench runs, and show them live in Grafana.
 
-Three containers next to the test: NVIDIA's DCGM exporter, Prometheus and Grafana. All listen on the machine's own 127.0.0.1 only, so the way in
-is an ssh tunnel. At the end the numbers are copied here and the containers are removed. Trouble with any of it never stops the bench.
+Containers next to the test: NVIDIA's DCGM exporter, the Prometheus node exporter, Prometheus and Grafana, with the dashboards that NVIDIA, vLLM and
+the node exporter's users publish. All listen on the machine's own 127.0.0.1 only, so the way in is an ssh tunnel. At the end the numbers are copied
+here and the containers are removed. Trouble with any of it never stops the bench.
 """
 from __future__ import annotations
 
@@ -12,37 +13,81 @@ import re
 from datetime import datetime, timezone
 from html import escape
 from itertools import groupby
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from shlex import quote
 from urllib.parse import quote as urlquote
 
-IMAGES = {"exporter": "nvcr.io/nvidia/k8s/dcgm-exporter:4.8.0-4.10.0-distroless", "prometheus": "prom/prometheus:v3.17.0", "grafana": "grafana/grafana:13.4.1"}
-PORTS = {"exporter": 19400, "prometheus": 19090, "grafana": 13000}       # not the usual ones: the machine may run its own
+IMAGES = {"exporter": "nvcr.io/nvidia/k8s/dcgm-exporter:4.8.0-4.10.0-distroless", "node": "prom/node-exporter:v1.13.1", "prometheus": "prom/prometheus:v3.17.0",
+          "grafana": "grafana/grafana:13.4.1"}
+PORTS = {"exporter": 19400, "node": 19110, "prometheus": 19090, "grafana": 13000, "vllm": 19800}       # not the usual ones: the machine may run its own
+PUBLISH = f"-p 127.0.0.1:{PORTS['vllm']}:8000"                          # a vLLM server's container, so that Prometheus can read its /metrics
 EVERY_S = 5
 LOCAL_PORT = 3000
-# Only plain device readings. The DCGM_FI_PROF_* ones need extra rights, and share the GPU's counters with the DCGM test itself.
-# The names are given here, because the exporter's own defaults change between releases.
-FIELDS = [("DCGM_FI_DEV_GPU_TEMP", "temperature_c", "GPU temperature", "C", "celsius"), ("DCGM_FI_DEV_MEMORY_TEMP", "memory_temperature_c", "Memory temperature", "C", "celsius"),
-          ("DCGM_FI_DEV_POWER_USAGE", "power_w", "Power", "W", "watt"), ("DCGM_FI_DEV_SM_CLOCK", "clock_mhz", "GPU clock", "MHz", "rotmhz"),
-          ("DCGM_FI_DEV_GPU_UTIL", "gpu_busy_pct", "GPU busy", "%", "percent"), ("DCGM_FI_DEV_FB_USED", "memory_used_mib", "GPU memory used", "MiB", "mbytes")]
+# Other people's dashboards, unchanged: (file, where, sha256). Each at a fixed commit, and only used when the file is the one that was looked at.
+_VLLM = "https://raw.githubusercontent.com/vllm-project/vllm/770a0d5eab903ce8c34f7fd24334cb190dabae94/examples/observability"
+DASHBOARDS = [
+    ("nvidia-dcgm", "https://raw.githubusercontent.com/NVIDIA/dcgm-exporter/517dd340bea6a7af9688a0f39992b203aec21bfe/grafana/dcgm-exporter-dashboard.json", "cfbe3c49b570cdfda93c67ccb3bce03464f24d2804cfd4a64e8c158405cffa2a"),
+    ("vllm", f"{_VLLM}/prometheus_grafana/grafana.json", "f9de0e5032ca918f3c21f3b0bb90bfdcef5ca4657f0a7977cd9f73679f9ced16"),
+    ("vllm-performance", f"{_VLLM}/dashboards/grafana/performance_statistics.json", "507f481a47ed3606826aa373704dd84b28dfc311456398fed73dc992d649c637"),
+    ("vllm-queries", f"{_VLLM}/dashboards/grafana/query_statistics.json", "459de6707d482b462fc3922b5964a743bd5b2cc1f45365661eb04d7b7fd1faaa"),
+    ("node-exporter-full", "https://grafana.com/api/dashboards/1860/revisions/46/download", "e58ddc5dc535d4c901f94da9648bc3e3d5ae7b6f78e98e185bce8b289961cea3")]
+
+
+class Field(NamedTuple):
+    dcgm: str
+    key: str                                                            # the column in metrics.csv
+    title: str
+    unit: str
+    grafana: str
+    times: float = 1                                                    # from DCGM's unit to the column's
+    kind: str = "gauge"
+
+
+# The names are given here, because the exporter's own defaults change between releases. A card that lacks a reading just has none.
+FIELDS = [Field("DCGM_FI_DEV_GPU_TEMP_CELSIUS", "temperature_c", "GPU temperature", "C", "celsius"),
+          Field("DCGM_FI_DEV_MEMORY_TEMP_CELSIUS", "memory_temperature_c", "Memory temperature", "C", "celsius"),
+          Field("DCGM_FI_DEV_BOARD_POWER_WATTS", "power_w", "Power", "W", "watt"),
+          Field("DCGM_FI_DEV_SM_CLOCK_HERTZ", "clock_mhz", "GPU clock", "MHz", "hertz", 1e-6),
+          Field("DCGM_FI_DEV_GPU_UTIL_RATIO", "gpu_busy_pct", "GPU busy", "%", "percentunit", 100),
+          Field("DCGM_FI_DEV_FB_USED_BYTES", "memory_used_mib", "GPU memory used", "MiB", "bytes", 1 / 2**20),
+          Field("DCGM_FI_DEV_BOARD_POWER_LIMIT_ENFORCED_WATTS", "power_limit_w", "Power limit", "W", "watt"),
+          Field("DCGM_FI_DEV_MEMORY_CLOCK_HERTZ", "memory_clock_mhz", "Memory clock", "MHz", "hertz", 1e-6),
+          Field("DCGM_FI_DEV_GPU_POWER_THROTTLE_SECONDS_TOTAL", "slowed_by_power_s", "Slowed down by the power limit, seconds so far", "s", "s", 1, "counter"),
+          Field("DCGM_FI_DEV_GPU_THERMAL_THROTTLE_SECONDS_TOTAL", "slowed_by_heat_s", "Slowed down by heat, seconds so far", "s", "s", 1, "counter"),
+          Field("DCGM_FI_DEV_ECC_SBE_VOL_TOTAL", "memory_errors_corrected", "Memory errors, corrected", "count", "short", 1, "counter"),
+          Field("DCGM_FI_DEV_ECC_DBE_VOL_TOTAL", "memory_errors_uncorrected", "Memory errors, not corrected", "count", "short", 1, "counter"),
+          Field("DCGM_FI_DEV_XID_ERROR", "xid", "Last NVIDIA driver error (XID)", "code", "none"),
+          Field("DCGM_FI_DEV_PCIE_REPLAY_TOTAL", "pcie_replays", "PCIe transfers sent again", "count", "short", 1, "counter"),
+          Field("DCGM_FI_DEV_GPU_ENERGY_JOULES_TOTAL", "energy_j", "Energy used", "J", "joule", 1, "counter"),
+          Field("DCGM_FI_DEV_NVLINK_THROUGHPUT_BYTES_PER_SECOND", "nvlink_gb_s", "NVLink traffic", "GB/s", "Bps", 1e-9),
+          Field("DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO", "engine_active_pct", "Compute engine active", "%", "percentunit", 100),
+          Field("DCGM_FI_PROF_TENSOR_UTIL_RATIO", "tensor_active_pct", "Tensor cores active", "%", "percentunit", 100),
+          Field("DCGM_FI_PROF_DRAM_UTIL_RATIO", "memory_active_pct", "GPU memory moving data", "%", "percentunit", 100),
+          Field("DCGM_FI_PROF_PCIE_RX_BYTES_PER_SECOND", "pcie_to_gpu_gb_s", "PCIe, to the GPU", "GB/s", "Bps", 1e-9),
+          Field("DCGM_FI_PROF_PCIE_TX_BYTES_PER_SECOND", "pcie_from_gpu_gb_s", "PCIe, from the GPU", "GB/s", "Bps", 1e-9)]
 
 
 def _dashboard() -> str:
-    panels = [{"id": i + 1, "type": "timeseries", "title": title, "datasource": {"type": "prometheus", "uid": "labagent"},
-               "gridPos": {"h": 9, "w": 12, "x": 12 * (i % 2), "y": 9 * (i // 2)},
-               "fieldConfig": {"defaults": {"unit": unit if unit != "rotmhz" else "suffix: MHz", "custom": {"lineWidth": 2, "fillOpacity": 8, "showPoints": "never"}}, "overrides": []},
+    panels = [{"id": i + 1, "type": "timeseries", "title": f.title, "datasource": {"type": "prometheus", "uid": "Prometheus"},
+               "gridPos": {"h": 8, "w": 8, "x": 8 * (i % 3), "y": 8 * (i // 3)},
+               "fieldConfig": {"defaults": {"unit": f.grafana, "noValue": "None so far" if f.key == "xid" else "This GPU does not report it", **({} if f.grafana == "celsius" else {"min": 0}), **({"max": 1} if f.grafana == "percentunit" else {}), "custom": {"lineWidth": 2, "fillOpacity": 8, "showPoints": "never"}}, "overrides": []},
                "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
-               "targets": [{"refId": "A", "expr": field, "legendFormat": "GPU {{gpu}}"}]}
-              for i, (field, _, title, _, unit) in enumerate(FIELDS)]
+               "targets": [{"refId": "A", "expr": f.dcgm, "legendFormat": "GPU {{gpu}}"}]}
+              for i, f in enumerate(FIELDS)]
+    links = [{"type": "dashboards", "title": "Dashboards", "tags": [], "asDropdown": False, "keepTime": True, "includeVars": False, "targetBlank": False}]
     return json.dumps({"uid": "labagent-gpu", "title": "GPU during the test", "timezone": "browser", "refresh": f"{EVERY_S}s", "time": {"from": "now-30m", "to": "now"},
-                       "schemaVersion": 39, "panels": panels}, indent=1)
+                       "schemaVersion": 39, "links": links, "panels": panels}, indent=1)
 
 
 def _files() -> Dict[str, str]:
+    count = lambda fields: "".join(f"{f.dcgm}, {f.kind}, {f.title.replace(',', '')}\n" for f in fields)      # noqa: E731
+    jobs = "".join(f"  - job_name: {job}\n    static_configs:\n      - targets: ['127.0.0.1:{PORTS[port]}']\n" for job, port in (("gpu", "exporter"), ("node", "node"), ("vllm", "vllm")))
     return {
-        "counters.csv": "".join(f"{field}, gauge, {title} in {unit}\n" for field, _, title, unit, _ in FIELDS),
-        "prometheus.yml": f"global:\n  scrape_interval: {EVERY_S}s\nscrape_configs:\n  - job_name: gpu\n    static_configs:\n      - targets: ['127.0.0.1:{PORTS['exporter']}']\n",
-        "provisioning/datasources/labagent.yml": "apiVersion: 1\ndatasources:\n  - name: Prometheus\n    uid: labagent\n    type: prometheus\n    access: proxy\n"
-                                                 f"    url: http://127.0.0.1:{PORTS['prometheus']}\n    isDefault: true\n",
+        "counters.csv": count(FIELDS), "device.csv": count(f for f in FIELDS if "_PROF_" not in f.dcgm),
+        "prometheus.yml": f"global:\n  scrape_interval: {EVERY_S}s\nscrape_configs:\n{jobs}",
+        # Grafana works out the time a rate covers from timeInterval. At 5 s, vLLM's rate(...[$__interval]) would hold one reading and show nothing.
+        "provisioning/datasources/labagent.yml": "apiVersion: 1\ndatasources:\n  - name: Prometheus\n    uid: Prometheus\n    type: prometheus\n    access: proxy\n"
+                                                 f"    url: http://127.0.0.1:{PORTS['prometheus']}\n    isDefault: true\n    jsonData:\n      timeInterval: {3 * EVERY_S}s\n",
         "provisioning/dashboards/labagent.yml": "apiVersion: 1\nproviders:\n  - name: labagent\n    type: file\n    options:\n      path: /labagent/dashboards\n",
         "dashboards/gpu.json": _dashboard() + "\n"}
 
@@ -68,26 +113,41 @@ def start_script(docker: str) -> str:
            "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false", "GF_PATHS_PROVISIONING": "/labagent/provisioning",
            "GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH": "/labagent/dashboards/gpu.json"}
     # The image asks to watch MIG devices, and NVIDIA's Container Toolkit 1.16 refuses that to a container without extra rights (seen on Scaleway, 2026-12-30)
-    create = [f"{docker} create --name {_box('exporter')} {common} --gpus all -e NVIDIA_MIG_MONITOR_DEVICES= {IMAGES['exporter']} -f /labagent/counters.csv -a 127.0.0.1:{p['exporter']} -c {EVERY_S * 1000}",
+    # The DCGM_FI_PROF_* readings need SYS_ADMIN. Without it the exporter gives nothing at all (seen on an L40, 2026-12-30).
+    exporter = lambda rights, fields: (f"{docker} create --name {_box('exporter')} {common} --gpus all {rights}-e NVIDIA_MIG_MONITOR_DEVICES= {IMAGES['exporter']} "      # noqa: E731
+                                       f"-f /labagent/{fields}.csv -a 127.0.0.1:{p['exporter']} -c {EVERY_S * 1000}")
+    create = [exporter("--cap-add SYS_ADMIN ", "counters"),
+              f"{docker} create --name {_box('node')} {common} --pid host -v /:/host:ro {IMAGES['node']} --path.rootfs=/host --web.listen-address=127.0.0.1:{p['node']}",
               f"{docker} create --name {_box('prometheus')} {common} {IMAGES['prometheus']} --config.file=/labagent/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=127.0.0.1:{p['prometheus']}",
               f"{docker} create --name {_box('grafana')} {common} {' '.join(f'-e {k}={v}' for k, v in env.items())} {IMAGES['grafana']}"]
     boxes = " ".join(_box(n) for n in IMAGES)
+    get = "".join(f"get {name} {quote(url)} {digest}\n" for name, url, digest in DASHBOARDS)
     return f"""set -e
 umask 022
 {stop_script(docker)}for i in {' '.join(IMAGES.values())}; do {docker} image inspect $i >/dev/null 2>&1 || {docker} pull -q $i </dev/null >&2; done
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-{files}""" + "".join(f"{c} >/dev/null\n" for c in create) + f"""for b in {boxes}; do {docker} cp "$t/c" $b:/labagent >&2; {docker} start $b >/dev/null; done
+{files}get() {{
+  f="$t/c/dashboards/$1.json"
+  curl -fsSL -m 30 -o "$f" "$2" </dev/null 2>/dev/null && [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$3" ] || {{ rm -f "$f"; missing="$missing $1"; }}
+}}
+missing=
+{get}""" + "".join(f"{c} >/dev/null\n" for c in create) + f"""for b in {boxes}; do {docker} cp "$t/c" $b:/labagent >&2; {docker} start $b >/dev/null; done
 n=0
-until {_ask(docker, 'query?query=' + FIELDS[0][0])} 2>/dev/null | grep -q '"value"'; do
+until {_ask(docker, 'query?query=' + FIELDS[0].dcgm)} 2>/dev/null | grep -q '"value"'; do
   n=$((n+1)); if [ $n -ge 45 ]; then for b in {boxes}; do echo "== $b"; {docker} logs --tail 8 $b; done >&2; exit 1; fi; sleep 2
+  if [ $n = 15 ]; then
+    echo "device_only=1"; {docker} rm -f {_box('exporter')} >/dev/null
+    {exporter("", "device")} >/dev/null; {docker} cp "$t/c" {_box('exporter')}:/labagent >&2; {docker} start {_box('exporter')} >/dev/null
+  fi
 done
+echo "missing=$missing"
 echo "now=$(date +%s)"
 """
 
 
 def read_script(docker: str, begin: int) -> str:
     """Every reading since `begin`, in the machine's own time. Prometheus answers with at most 11,000 points per GPU."""
-    ask = "".join(f"echo '@@ {name}'\n{_ask(docker, f'query_range?query={urlquote(field)}&start={begin}&end=$e&step=$s')} || true\necho\n" for field, name, *_ in FIELDS)
+    ask = "".join(f"echo '@@ {f.key}'\n{_ask(docker, f'query_range?query={urlquote(f.dcgm)}&start={begin}&end=$e&step=$s')} || true\necho\n" for f in FIELDS)
     return f"e=$(date +%s)\ns=$(( (e - {begin}) / 10000 + 1 )); if [ $s -lt {EVERY_S} ]; then s={EVERY_S}; fi\n{ask}"
 
 
@@ -97,6 +157,7 @@ Rows = Dict[Tuple[int, int], Dict[str, float]]
 def read(text: str) -> Rows:
     """{(time, GPU): {reading: value}}"""
     rows: Rows = {}
+    times = {f.key: f.times for f in FIELDS}
     for name, body in re.findall(r"^@@ (\w+)\n(.*)$", text, re.M):
         try:
             found = json.loads(body)["data"]["result"]
@@ -105,7 +166,7 @@ def read(text: str) -> Rows:
         for series in found:
             for t, v in series["values"]:
                 if v != "NaN":
-                    rows.setdefault((int(t), int(series["metric"]["gpu"])), {})[name] = float(v)
+                    rows.setdefault((int(t), int(series["metric"]["gpu"])), {})[name] = float(v) * times.get(name, 1)
     return rows
 
 
@@ -116,9 +177,9 @@ def _during(t: int, steps: List[Tuple[str, int, int]]) -> str:
 def table(rows: Rows, begin: int, steps: List[Tuple[str, int, int]]) -> str:
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
-    w.writerow(["seconds", "time_utc", "step", "gpu"] + [f[1] for f in FIELDS])
+    w.writerow(["seconds", "time_utc", "step", "gpu"] + [f.key for f in FIELDS])
     for (t, gpu), r in sorted(rows.items()):
-        w.writerow([t - begin, f"{datetime.fromtimestamp(t, timezone.utc):%Y-%m-%dT%H:%M:%SZ}", _during(t, steps), gpu] + [f"{r[f[1]]:g}" if f[1] in r else "" for f in FIELDS])
+        w.writerow([t - begin, f"{datetime.fromtimestamp(t, timezone.utc):%Y-%m-%dT%H:%M:%SZ}", _during(t, steps), gpu] + [f"{r[f.key]:.10g}" if f.key in r else "" for f in FIELDS])
     return out.getvalue()
 
 
@@ -137,7 +198,7 @@ def chart(rows: Rows, begin: int, steps: List[Tuple[str, int, int]], title: str)
     left, width, height, gap, top = 64, 860, 130, 46, 84
     x = lambda t: left + width * max(0, min(1, (t - begin) / span))      # noqa: E731
     ink, soft, grid, blue, font = "#191919", "#666666", "#e6e6e6", "#257de0", "font-family='system-ui, sans-serif'"
-    shown = [f for f in FIELDS if f[1] in ("temperature_c", "power_w", "clock_mhz") and any(f[1] in r for r in rows.values())]
+    shown = [f for f in FIELDS if f.key in ("temperature_c", "power_w", "clock_mhz") and any(f.key in r for r in rows.values())]
     moments = [(t, [r for _, r in some]) for t, some in groupby(sorted(rows.items(), key=lambda kv: kv[0]), key=lambda kv: kv[0][0])]
     bottom = top + len(shown) * (height + gap) - gap
     out = [f"<text x='{left}' y='26' font-size='17' font-weight='600' fill='{ink}'>{escape(title)}</text>"]
@@ -149,7 +210,7 @@ def chart(rows: Rows, begin: int, steps: List[Tuple[str, int, int]], title: str)
         out.append(f"<line x1='{x(a):.1f}' x2='{x(a):.1f}' y1='{top - 4}' y2='{bottom}' stroke='{soft}' stroke-dasharray='3 4'/>")
         if x(b) - x(a) > 8 * len(name):
             out.append(f"<text x='{x(a) + 5:.1f}' y='{top - 24}' font-size='12' fill='{soft}'>{escape(name)}</text>")
-    for k, (_, key, label, unit, _) in enumerate(shown):
+    for k, (_, key, label, unit, *_) in enumerate(shown):
         y0 = top + k * (height + gap)
         per = [(t, [r[key] for r in by if key in r]) for t, by in moments]
         per = [(t, v) for t, v in per if v]

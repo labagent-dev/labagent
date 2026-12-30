@@ -121,9 +121,9 @@ def b200(m, n=8):       # noqa: F811
     m.row = "{i}, {name}, {driver}, 183359, 1, Enabled, 0, [N/A], 16, 16, 1000.00, 0"
 
 
-def test_the_b200_profiles_refuse_any_other_machine(m, tmp_path):       # noqa: F811
+def test_the_b200_profile_refuses_any_other_machine(m, tmp_path):       # noqa: F811
     h100(m, 8)
-    for name in ("b200-node", "b200-burn"):
+    for name in ("b200-node",):
         rc, doc, out = go(m, tmp_path, "--profile", name)
         assert rc == 1 and "this profile is for 8 x nvidia-b200, and this machine has 8 x NVIDIA H100" in doc["error"] and doc["steps"] == []
         shutil.rmtree(out)
@@ -135,10 +135,10 @@ def test_the_b200_node_uses_all_eight_gpus_and_nvidias_own_input(tmp_path):
     by = {s["use"]: s for s in doc["steps"]}
     assert bench.hpl_file(by["hpl"], 8) == "HPL-B200-8GPUs.dat" and bench.hpl_file(by["hpl"], 3) == ""
     assert "--mem_per_gpu 150" in bench.hpl_script(by["hpl"], "docker", 3) and "seq 0 7" in bench.stream_script(by["stream"], "docker", 8)
-    one, whole = [s for s in doc["steps"] if s["use"] == "vllm"]
-    assert (one["gpus"], whole["gpus"]) == (1, 8) and fits(one, 192.3) and fits(whole, 192.3, 8)
-    serve = bench.serve_script(whole, "docker", 8)
-    assert "--tensor-parallel-size 8" in serve and "--enable-expert-parallel" in serve and "--kv-cache-dtype fp8" in serve
+    whole, = [s for s in doc["steps"] if s["use"] == "agentx"]
+    assert whole["gpus"] == 8 and whole["needs"]["vram_gb"] < 8 * 192.3 and [p["users"] for p in whole["points"]] == [512, 64, 576]
+    uses = [s["use"] for s in doc["steps"]]
+    assert uses[0] == "fetch" and uses.index("nccl") < uses.index("fetched") < uses.index("nvbandwidth") < uses.index("hpl") < uses.index("agentx") and by["power"]["minutes"] == 15
 
 
 def test_a_node_well_under_a_published_healthy_one_is_a_warning_and_names_the_source():

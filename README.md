@@ -93,7 +93,7 @@ labagent audit ubuntu@203.0.113.7 --profile smoke      # any profile below. Asks
 | `llm` | LLM inference: four models from 9B to 120B, 1 to 32 users depending on the card. Tokens per second, time to first token, cost per million tokens | vLLM, NVIDIA AIPerf | depends on the GPU |
 | `core` (from 0.4.8) | The machine test we publish: health, PCIe and GPU-to-GPU bandwidth, GPU memory, HPL, CPU, RAM, disk, network, then an hour at rated power. The load follows the card | ClusterMAX audit, NVIDIA DCGM, nvbandwidth, NCCL, STREAM, HPL, sysbench, fio | about 90 minutes (estimate) |
 | `inference` (from 0.4.8) | LLM inference for the same report: `--profile core,inference` | vLLM, NVIDIA AIPerf | 30 to 40 minutes (estimate) |
-| `b200-burn`, `b200-node` (from 0.4.8) | Acceptance test and benchmark of a full 8x B200 node, with DeepSeek-R1 over all 8 GPUs | the same NVIDIA tools, HPL with NVIDIA's own input file for this node | about 4 hours, and 5 hours or more (estimates) |
+| `b200-node` (from 0.4.8) | A full 8x B200 node: machine tests, a 15 minute burn-in, then hundreds of coding agents on a 510 GB model over all 8 GPUs | the same NVIDIA tools, SemiAnalysis AgentX (unofficial runs), vLLM, lm-evaluation-harness | about 4 hours (estimate) |
 
 Each run writes a `report.md` and a `result.json`. Every result carries a comparison id (card, number of GPUs, power limit, ECC, test), so you only compare like with like. Your own test is a YAML file. [Guide](docs/host-bench.md).
 

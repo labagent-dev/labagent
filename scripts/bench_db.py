@@ -28,9 +28,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from labagent.host import report  # noqa: E402
 
 HIGHER = {"output_tok_s", "total_tok_s", "requests_s", "good_pct", "to_gpu_gb_s", "from_gpu_gb_s", "both_ways_gb_s", "to_gpu_both_ways_gb_s", "from_gpu_both_ways_gb_s", "local_copy_gb_s",
-          "copy_gb_s", "scale_gb_s", "add_gb_s", "triad_gb_s", "tflops", "tflops_per_gpu", "best_bus_gb_s", "tflops_32bit", "tflops_bf16", "memory_gb_s"}
-LOWER = {"ttft_ms_p50", "ttft_ms_p95", "ttft_ms_p99", "tpot_ms_p50", "tpot_ms_p95", "e2e_ms_p50", "e2e_ms_p95", "usd_per_million_output_tokens", "latency_ns", "failed_requests", "temperature_c_max"}
-NOT_RESULTS = {"gpu", "gpus", "gpu_count", "concurrency", "input_tokens", "output_tokens", "requests", "repeats", "spec", "pct", "seconds", "pull_seconds", "level", "minutes", "n", "nb", "p", "q", "run", "pcie_max_gb_s"}
+          "copy_gb_s", "scale_gb_s", "add_gb_s", "triad_gb_s", "tflops", "tflops_per_gpu", "best_bus_gb_s", "tflops_32bit", "tflops_bf16", "memory_gb_s",
+          "input_tok_s", "output_tok_s_per_gpu", "total_tok_s_per_gpu", "user_tok_s_p50", "user_tok_s_p90", "output_tok_per_joule", "score", "mbit_s"}
+LOWER = {"ttft_ms_p50", "ttft_ms_p95", "ttft_ms_p99", "tpot_ms_p50", "tpot_ms_p95", "e2e_ms_p50", "e2e_ms_p95", "usd_per_million_output_tokens", "latency_ns", "failed_requests", "temperature_c_max",
+         "ttft_ms_p90", "tpot_ms_p90", "e2e_ms_p90", "usd_per_million_tokens", "start_seconds", "break_even_pct"}
+NOT_RESULTS = {"gpu", "gpus", "gpu_count", "concurrency", "input_tokens", "output_tokens", "requests", "repeats", "spec", "pct", "seconds", "pull_seconds", "level", "minutes", "n", "nb", "p", "q", "run", "pcie_max_gb_s", "questions", "at_least"}
 
 SCHEMA = """
 CREATE TABLE rentals (id TEXT PRIMARY KEY, cloud TEXT, vendor TEXT, region TEXT, instance_type TEXT, os_image TEXT, gpu TEXT, gpu_count INT, disk_gb INT, usd_hour REAL, disk_usd_hour REAL,
@@ -61,7 +63,7 @@ def numbers(node: Any, part: str = "", gpu: Optional[int] = None) -> Iterator[Tu
                 yield from numbers(x, ".".join(p for p in (part, name) if p), x.get("gpu") if isinstance(x.get("gpu"), int) else gpu)
     elif isinstance(node, dict):
         for k, v in node.items():
-            if k in ("against_spec", "against", "timeline", "args", "results"):
+            if k in ("against_spec", "against", "timeline", "args", "env", "prices", "results"):
                 continue
             if isinstance(v, (dict, list)):
                 yield from numbers(v, part if k in ("gpus", "measured") else ".".join(p for p in (part, k) if p), gpu)

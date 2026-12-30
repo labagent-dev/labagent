@@ -9,8 +9,7 @@ labagent audit demo --profile security                   # only the security par
 labagent audit demo --profile burn                       # about an hour: does it stay healthy at its rated power?
 labagent audit demo --profile llm                        # how fast does it serve language models?
 labagent audit demo --profile core,inference --provider "Example Cloud"   # about 2 hours: the run to publish, with the official tools
-labagent audit demo --profile b200-burn                  # a full 8x B200 node: acceptance test, about 4 hours
-labagent audit demo --profile b200-node --provider "Example Cloud"   # a full 8x B200 node: the run to publish
+labagent audit demo --profile b200-node --provider "Example Cloud"   # a full 8x B200 node, with a 510 GB model over all 8 GPUs
 labagent audit demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
 labagent audit demo                                      # no profile: read only, nothing is run or downloaded
 labagent audit ubuntu@203.0.113.7 --profile llm --price 0.53   # any machine; the price gives $ per 1M tokens
@@ -86,16 +85,29 @@ labagent audit --profile core --param card=nvidia-b200 --param gpu_count=8 --dry
 
 ## A full B200 node
 
-| Profile | What it does | Time (an estimate, not measured yet) |
-|---|---|---|
-| `b200-burn` | Acceptance test: DCGM level 4, all 8 GPUs at rated power for an hour, then on the hot node five NCCL tests and HPL 10 times | about 4 hours |
-| `b200-node` | The run to publish: ClusterMAX audit, DCGM level 3, nvbandwidth over all 56 pairs, STREAM on every GPU, five NCCL tests up to 16 GB, HPL, CPU, RAM, disk, network, gpt-oss-120b on one GPU, DeepSeek-R1-0528 over all 8 | 5 hours or more, plus a 413 GB download |
+`b200-node` tests the machine, runs a short burn-in and then loads the whole node with one large model. It asks for 700 GB of free disk and takes about 4 hours (an estimate, not measured yet).
 
-- **HPL** runs with `HPL-B200-8GPUs.dat`, the input file NVIDIA ships in its image for exactly this node.
-- **NCCL** runs all-reduce, all-gather, reduce-scatter, all-to-all and send-receive. Every value that arrives is checked.
-- **DeepSeek-R1-0528** is NVIDIA's own 4-bit version, tested by NVIDIA on B200. The server flags are those of vLLM's recipe. It needs 420 GB of disk: when Docker's disk is small, use the node's NVMe with `--param vllm.cache=/mnt/nvme/hf`. Without room it is skipped, and the report says so.
-- **Compared with a healthy node.** HPL and NCCL are put next to results MIT published for its B200 nodes: 34.4 TFLOPS for each GPU in HPL; 839, 682 and 658 GB/s in all-reduce, all-gather and all-to-all. Under 90% is a warning, a reason to look and no proof of a fault. The 90% is labagent's own, and the software versions differ. MIT's own healthy nodes differ by about 8% in all-reduce.
+| Part | What runs |
+|---|---|
+| While the 510 GB model downloads | ClusterMAX audit, DCGM level 3, 15 minutes with every GPU at rated power, STREAM on every GPU, five NCCL tests up to 16 GB with every value checked. None of them needs the disk or the network |
+| On the quiet machine | nvbandwidth over all 56 pairs, HPL with NVIDIA's own `HPL-B200-8GPUs.dat`, then CPU, RAM, disk and network |
+| The whole node as an inference server | 200 questions of GSM8K, then [AgentX](#agentx-a-whole-machine-under-real-use) with DeepSeek-V4.1-Flash: 512 users for an hour, then 64 and 576 for 20 minutes each |
+
+- **Compared with a healthy node.** HPL and NCCL are put next to results MIT published for its B200 nodes: 34.4 TFLOPS for each GPU in HPL; 839, 682 and 658 GB/s in all-reduce, all-gather and all-to-all. The hour with 512 users is put next to SemiAnalysis InferenceX: 2,711 output tokens per second for each GPU. Under 90% is a warning, a reason to look and no proof of a fault. The 90% is labagent's own, and software versions differ for HPL and NCCL.
+- **Longer burn-in:** `--param power.minutes=60`. For DCGM level 4 use `--profile burn`.
+- **Shorter:** `--param 'agentx.points=[{users: 512, minutes: 20, args: {kv-cache-memory: 42949672960}}]'`.
 - The network between nodes is not tested: one node has nothing to talk to.
+
+### AgentX: a whole machine under real use
+
+A few identical prompts say little about a node that serves hundreds of people. The `agentx` step replays 393 recorded sessions of coding agents with SemiAnalysis's open client, [agentx-harness](https://pypi.org/project/agentx-harness/). Each user sends the next request of its session when the last answer is there. Prompts are long, and most of each one is already in the server's cache.
+
+- Image, server settings, router and client version are those of SemiAnalysis's InferenceX for this card. **The run is unofficial:** SemiAnalysis did not make or check it. Say so when you publish it.
+- Every number of users gets a new server, so no run starts with a warm cache.
+- Speculative tokens are accepted at InferenceX's measured rate, because the recorded text is synthetic. The speed is real, the answers in the speed runs are not. The accuracy check before them runs on the same server with real acceptance and must reach 90%, InferenceX's own limit.
+- The load generator runs on the machine itself. The report shows how busy the CPUs were, and above 80% it warns that they may have been the limit.
+- A run counts from 15 minutes. InferenceX publishes runs of an hour, so only those are compared with its numbers.
+- **Load that pays the rent** is the hourly price divided by what the node would earn if every token were sold at the prices in the profile. They carry a source and a date: check them before you publish.
 
 ## Profiles
 
@@ -118,6 +130,8 @@ labagent audit demo --profile my-test.yaml
 | `nccl` | NVIDIA's [nccl-tests](https://github.com/NVIDIA/nccl-tests), every value checked. Needs two GPUs and driver R580, else it is skipped | `tests` (all_reduce, all_gather, reduce_scatter, alltoall, sendrecv), `max_bytes`, `image` |
 | `cmax` | SemiAnalysis's [ClusterMAX](https://github.com/SemiAnalysisAI/ClusterMAX) audit of settings and security, read only. The result is private | `version` |
 | `vllm` | Serves a model with vLLM and measures it with `vllm bench serve`, NVIDIA AIPerf or both | `image`, `model`, `revision`, `client` (vllm, aiperf or both), `aiperf_image`, `gpus`, `args`, `workloads` (each may have its own `concurrency`), `concurrency`, `repeats`, `requests_per_user`, `min_requests`, `warmups`, `warmups_per_user`, `goodput` (`ttft_ms` and `tpot_ms`, with AIPerf), `seed`, `start_timeout_min`, `cache`, `needs`, `cost` (false: no price per token), `on_failure` (stop or continue) |
+| `fetch`, `fetched` | `fetch` starts to download the images and models of all later steps and lets the run go on. `fetched` waits for it, stops the run when it failed, and reports size and speed | `timeout_min` of `fetched` |
+| `agentx` | [AgentX](#agentx-a-whole-machine-under-real-use): recorded coding sessions against one model on the whole machine | `image`, `model`, `revision` (a commit), `gpus`, `args`, `env`, `router` (used with data-parallel servers), `points` (each `users`, `minutes` and own `args`), `accuracy` (`questions`, `at_least`, `users`, `args`), `prices`, `dataset`, `harness`, `max_context` (cuts long sessions: for a check of the setup on a small card), `start_timeout_min`, `cache`, `needs`, `cost`, `on_failure` |
 | `burn` | Checked matrix math on every GPU with PyTorch, and traffic between the GPUs | `image`, `minutes`, `memory` (share of GPU memory to fill, default 0.85) |
 | `shell` | Your own bash script on the machine. Exit code 0 is a pass | `name`, `run`, `timeout_min` |
 
@@ -214,7 +228,7 @@ Both send the same number of requests with the same token counts, take token cou
 Two parts, both NVIDIA's own, and both must pass:
 
 1. **DCGM level 4** (`diag`). It stresses compute, memory and PCIe. NVIDIA decides per GPU model which tests run: the report names every test that did not. The B200 also gets the pulse test. NVIDIA's times: under 45 minutes with 4 GPUs, under 2.25 hours with 8.
-2. **DCGM's power test** (`power`). Every GPU at its power target together, and it fails when a GPU does not get close. NVIDIA's own length is 2 minutes; here it is 15 in `burn`, an hour in `b200-burn`, 4 hours in `burn-long`, any other time with `--param power.minutes=60`. Both parts record heat, power and clock ([below](#metrics-prometheus-and-grafana)).
+2. **DCGM's power test** (`power`). Every GPU at its power target together, and it fails when a GPU does not get close. NVIDIA's own length is 2 minutes; here it is 15 in `burn` and `b200-node`, an hour in `core`, 4 hours in `burn-long`, any other time with `--param power.minutes=60`. Both parts record heat, power and clock ([below](#metrics-prometheus-and-grafana)).
 
 This is not NVIDIA's server qualification (NVQual), which manufacturers run on a server design. Do not present it as that.
 
@@ -229,7 +243,7 @@ For the `burn` step the report also shows heat over time: temperature, power, cl
 
 ## Metrics: Prometheus and Grafana
 
-`burn`, `burn-long`, `core` and the B200 profiles record these by themselves. `--no-metrics` turns it off for one run, `--metrics` turns it on for any other profile, and `metrics: true` in a profile file turns it on for good:
+`burn`, `burn-long`, `core`, `inference` and `b200-node` record these by themselves. `--no-metrics` turns it off for one run, `--metrics` turns it on for any other profile, and `metrics: true` in a profile file turns it on for good:
 
 ```bash
 labagent audit NAME --profile burn                 # with metrics
@@ -237,14 +251,26 @@ labagent audit NAME --profile burn --no-metrics    # without
 labagent audit NAME --profile smoke --metrics
 ```
 
-This starts three containers next to the test: NVIDIA's DCGM exporter, Prometheus and Grafana. They read temperature, memory temperature, power, clock, load and used memory of every GPU each 5 seconds. It works with every profile. The first time downloads about 1 GB.
+This starts four containers next to the test: NVIDIA's DCGM exporter, the Prometheus node exporter, Prometheus and Grafana. They read the GPUs, the machine and the running vLLM server each 5 seconds. It works with every profile. The first time downloads about 1 GB.
 
-- **Live:** labagent prints an `ssh -L` command. Run it in another terminal and open http://localhost:3000. No login is needed, because all three listen on the machine's own 127.0.0.1 only and nothing is open to the network.
-- **Saved:** `metrics.csv` has every reading with the time and the step it belongs to. `metrics.svg` is a chart of temperature, power and clock, ready for a page or a slide.
+Grafana has these dashboards. All but the first are other people's, unchanged, each at a fixed version whose checksum labagent checks:
+
+| Dashboard | From | Shows |
+|---|---|---|
+| GPU during the test | labagent | 21 readings per GPU: heat, power and its limit, clocks, tensor cores, memory and PCIe traffic, NVLink, slowdowns, memory errors, driver errors, energy |
+| NVIDIA DCGM Exporter Dashboard | [NVIDIA](https://github.com/NVIDIA/dcgm-exporter/tree/main/grafana) | Heat, power, clock, load, memory and tensor cores |
+| vLLM | [vLLM](https://github.com/vllm-project/vllm/tree/main/examples/observability) | Tokens per second, waiting time, queue, cache |
+| Performance Statistics, Query Statistics | [vLLM](https://github.com/vllm-project/vllm/tree/main/examples/observability/dashboards) | Waiting time and speed as percentiles, size of the requests |
+| Node Exporter Full | [Grafana 1860](https://grafana.com/grafana/dashboards/1860) | CPU, memory, disk and network of the machine |
+
+- **Live:** labagent opens an ssh tunnel by itself and prints the address, for example `Grafana: http://localhost:3000`. If that port is taken, for example by another test, it uses the next free one. The tunnel closes when the test ends. No login is needed, because all of them listen on the machine's own 127.0.0.1 only and nothing is open to the network.
+- **Saved:** `metrics.csv` has every GPU reading with the time and the step it belongs to. `metrics.svg` is a chart of temperature, power and clock, ready for a page or a slide.
 - **Afterwards** the containers and their data are removed from the machine. Take screenshots and recordings of Grafana while the test runs.
 - Trouble with the metrics gives a warning and never stops the test. The test id stays the same, and `report.md` says that the metrics ran.
 
-vLLM's own metrics (queue, tokens per second) are not recorded. In `smoke,burn,llm` they cover the whole run, because `burn` is part of it. The exporter reads device values only, not the `DCGM_FI_PROF_*` profiling values, which need extra rights.
+The vLLM dashboards are empty until a step starts a model, and what they and the machine's dashboard show is not saved: the results of the load generator are. In `smoke,burn,llm` the metrics cover the whole run, because `burn` is part of it.
+
+The readings of tensor cores, memory and PCIe traffic (`DCGM_FI_PROF_*`) need the `SYS_ADMIN` right, which the exporter's container gets. If the exporter does not start with them, labagent says so and records the others.
 
 NVIDIA says that nothing may read the GPU while its extended diagnostics (EUD) run. NVIDIA's DCGM image does not contain them, so level 4 here does not run them. If you name your own `diag` image that does, set `metrics: false`.
 

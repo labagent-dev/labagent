@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .. import __version__
 from ..console import Console
 from ..engine import StepError, state_dir
-from . import bench, check, metrics, profile, report, security
+from . import bench, check, metrics, profile, report, security, tunnel
 
 TIMEOUT_S = 420                 # more than all of collect.sh's own limits that can realistically add up
 _MARK = {"ok": ("ok", "green"), "warn": ("warn", "yellow"), "fail": ("fail", "red"), "unknown": ("skip", "yellow"), "skip": ("skip", "gray")}
@@ -44,7 +44,7 @@ def add_parsers(sub) -> None:
     b.add_argument("--provider", metavar="NAME", help="Who runs the machine, for the report")
     b.add_argument("--price", type=float, metavar="USD", help="Dollars per hour, for the cost per million tokens (default: what the instance costs)")
     b.add_argument("--force", action="store_true", help="Go on when the machine check or a step fails")
-    b.add_argument("--metrics", action=argparse.BooleanOptionalAction, help="Also record temperature, power, clock and memory with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg. Without the flag the profile decides: burn does")
+    b.add_argument("--metrics", action=argparse.BooleanOptionalAction, help="Also record the GPUs, the machine and vLLM with Prometheus, live in Grafana: labagent opens the ssh tunnel and prints the address. Saves metrics.csv and metrics.svg. Without the flag the profile decides: burn does")
     b.add_argument("--dry-run", action="store_true", help="Print every command and stop. Logs in nowhere")
     b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ~/.labagent/bench-results/PROFILE-TIME)")
     b.add_argument("--json", action="store_true", help="Print the result as JSON instead of the table")
@@ -156,7 +156,7 @@ A profile runs a test. It downloads containers and puts load on the machine, so 
 
 Every setting: labagent host bench --help
 """
-SHOWN = ("smoke", "burn", "llm", "core", "inference", "b200-node", "b200-burn")
+SHOWN = ("smoke", "burn", "llm", "core", "inference", "b200-node")
 
 
 def audit_help() -> str:
@@ -344,7 +344,7 @@ def _real(args) -> None:
 
 
 def _tunnel(runner) -> str:
-    """How to see Grafana. It listens on the machine's own address only."""
+    """The command that opens the way to Grafana by hand. It listens on the machine's own address only."""
     words = ["ssh", "-N", "-L", f"127.0.0.1:{metrics.LOCAL_PORT}:127.0.0.1:{metrics.PORTS['grafana']}"]
     if getattr(runner, "port", 22) != 22:
         words += ["-p", str(runner.port)]
@@ -353,7 +353,17 @@ def _tunnel(runner) -> str:
     if getattr(runner, "key_file", None):
         words += ["-i", runner.key_file, "-o", "IdentitiesOnly=yes"]
     words.append(f"{getattr(runner, 'user', 'user')}@{getattr(runner, 'host', 'address')}")
-    return f"  watch it live: run this in another terminal, then open http://localhost:{metrics.LOCAL_PORT}\n    " + " ".join(quote(w) for w in words)
+    return " ".join(quote(w) for w in words)
+
+
+def _show(runner, say) -> Optional[tunnel.Tunnel]:
+    """Open the tunnel and say where Grafana is. Without a tunnel: how to open one."""
+    way = tunnel.Tunnel(runner._argv("cat"), metrics.LOCAL_PORT, metrics.PORTS["grafana"]) if hasattr(runner, "_argv") else None
+    if way and way.url:
+        say(f"  Grafana: {way.url}  (GPUs, machine and vLLM, live until the test ends)")
+        return way
+    say(f"  Grafana: could not open the tunnel. Run this in another terminal, then open http://localhost:{metrics.LOCAL_PORT}\n    {_tunnel(runner)}")
+    return None
 
 
 def _stay_awake() -> None:
@@ -417,10 +427,17 @@ def run_bench(args, ssh=None, **clock) -> int:
         except OSError as e:
             say(f"  warning: could not save the result so far: {e}")
 
+    ways: List[Optional[tunnel.Tunnel]] = []
     b = bench.Bench(prof, remote, say, price, args.force, os.environ.get("HF_TOKEN", ""), minimums=lambda: security.fetch(state_dir().parent / "minimum-versions.json"), my_keys=_my_keys(args.key),
-                    watch=(lambda: say(_tunnel(runner))) if prof["metrics"] else None, fit=fit, save=keep, **clock)
+                    watch=(lambda: ways.append(_show(runner, say))) if prof["metrics"] else None, fit=fit, save=keep, **clock)
+    try:
+        played = b.play()
+    finally:
+        for way in ways:
+            if way:
+                way.close()
     doc = {"schema": "labagent.host-bench/1", "labagent": __version__, "started_at": now.isoformat(timespec="seconds"), "provider": args.provider,
-           "price_usd_hour": price, "rental": _rental(args.target), "test_id": profile.fingerprint(prof), "profile": prof, "reproduce": _again(args), **b.play()}
+           "price_usd_hour": price, "rental": _rental(args.target), "test_id": profile.fingerprint(prof), "profile": prof, "reproduce": _again(args), **played}
     doc["compare_id"] = bench.compare_key((doc.get("host") or {}).get("facts") or {}, doc["test_id"])
     doc["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     doc["duration_seconds"] = rentals.between(doc["started_at"], doc["finished_at"])

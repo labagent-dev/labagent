@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from . import agentx
+
 
 def _cell(v: Any) -> str:
     return "-" if v is None else f"{v:,.0f}" if isinstance(v, (int, float)) and abs(v) >= 100 else str(v)
@@ -22,7 +24,7 @@ def _line(cells: List[Any]) -> str:
 
 def title(doc: Dict[str, Any]) -> str:
     gpus = (doc.get("host") or {}).get("facts", {}).get("gpus") or []
-    models = [s["model"].split("/")[-1] for s in doc["steps"] if s["use"] == "vllm" and s.get("results")]
+    models = [s["model"].split("/")[-1] for s in doc["steps"] if s["use"] in MODEL_STEPS and s.get("results")]
     return (f"{len(gpus)} x {gpus[0]['name']}" if gpus else "GPU machine") + (f": {', '.join(models)}" if models else "")
 
 
@@ -61,7 +63,8 @@ def _users(n: int) -> str:
 
 # Steps that have not run on a real GPU yet: their commands and readers follow NVIDIA's documents, programs and published logs, and that is not enough
 # to publish. After the first real run has been read line by line, take the step out here.
-UNPROVEN = ("power", "stream", "hpl")
+UNPROVEN = ("power", "stream", "hpl", "agentx")
+MODEL_STEPS = ("vllm", "agentx")
 
 
 def _unproven(doc: Dict[str, Any]) -> List[str]:
@@ -77,6 +80,8 @@ def not_publishable(doc: Dict[str, Any]) -> List[str]:
         why.append("no provider named (--provider)")
     if any(s["use"] == "vllm" and any(r["repeats"] < 3 for r in s.get("results") or []) for s in doc["steps"]):
         why.append("fewer than 3 repeats")
+    if any(r["minutes"] < agentx.MIN_MINUTES for s in doc["steps"] if s["use"] == "agentx" for r in s.get("results") or []):
+        why.append(f"an AgentX run shorter than {agentx.MIN_MINUTES} minutes")
     if _unproven(doc):
         why.append(f"labagent's {', '.join(_unproven(doc))} step{'s have' if len(_unproven(doc)) > 1 else ' has'} not been verified on real hardware yet")
     if not any(s["use"] in ("burn", "system", "stream", "nvbandwidth") and s.get("gpus") or s.get("results") or s.get("runs") or s.get("measured") or s.get("sizes") for s in doc["steps"]):
@@ -89,7 +94,7 @@ def page(doc: Dict[str, Any]) -> Dict[str, Any]:
     gpus = ((doc.get("host") or {}).get("facts") or {}).get("gpus") or []
     name = _short(gpus[0]["name"]) if gpus else "GPU machine"
     machine = f"{len(gpus)}x {name}" if len(gpus) > 1 else name
-    runs = [s for s in doc["steps"] if s["use"] == "vllm" and s.get("model")]
+    runs = [s for s in doc["steps"] if s["use"] in MODEL_STEPS and s.get("model")]
     done = [s for s in runs if s.get("results")]
     many = len({s["model"] for s in runs}) > 1
     whole = any(s["use"] in ("system", "burn", "hpl", "power") for s in doc["steps"])        # more than a model: the page is about the machine
@@ -106,8 +111,9 @@ def page(doc: Dict[str, Any]) -> Dict[str, Any]:
         about += "".join(f"{': ' if i == 0 else ', '}{m} {b['output_tok_s']:,.0f} tokens per second" for i, (m, b) in enumerate([t for t in tops if t[1]]))
         model = ""
     elif model:
-        head = f"{model} on {machine}: vLLM benchmark"
-        about = f"{model} on {machine}{by}, measured with vLLM {runs[0].get('vllm_version') or ''}".rstrip()
+        coding = runs[0]["use"] == "agentx"
+        head = f"{model} on {machine}: " + ("AgentX inference benchmark" if coding else "vLLM benchmark")
+        about = f"{model} on {machine}{by}, measured with " + ("SemiAnalysis AgentX (unofficial run) and vLLM" if coding else f"vLLM {runs[0].get('vllm_version') or ''}".rstrip())
         if at:
             about += f": {at['output_tok_s']:,.0f} output tokens per second with {_users(at['concurrency'])}, first token in {_seconds(at['ttft_ms_p50'])}"
             if at["usd_per_million_output_tokens"] is not None:
@@ -124,6 +130,53 @@ def page(doc: Dict[str, Any]) -> Dict[str, Any]:
             "date": doc["started_at"][:10], "draft": bool(why), **({"draft_reason": ", ".join(why)} if why else {}), "provider": doc.get("provider"),
             "gpu": name, "gpu_count": len(gpus), "models": [s["model"] for s in runs], "result": doc["status"], "test_id": doc["test_id"], "compare_id": doc.get("compare_id"),
             "price_usd_hour": doc.get("price_usd_hour"), "output_tokens_per_second": at["output_tok_s"] if at else None, "labagent": doc["labagent"]}
+
+
+# What DCGM does in each test, and what makes it report a fault. From NVIDIA's DCGM user guide, read on 2026-12-30.
+_DCGM = {
+    "software": "Driver, libraries and settings are in place, and no memory row waits for a repair",
+    "memory": "Fills the GPU memory with patterns and reads them back. One wrong value or uncorrectable error is a fault",
+    "diagnostic": "Large matrix products on the whole GPU. Memory errors, overheating or a driver error are a fault",
+    "pcie": "Copies data between CPU and GPU. Too many repeated transfers are a fault",
+    "memory_bandwidth": "Reads and writes the GPU memory at full speed. Less than NVIDIA's minimum for the card is a fault",
+    "targeted_stress": "Holds a set computing load. Falling short of it is a fault",
+    "targeted_power": "Holds the card near its power limit. Under 75% of the target is a fault",
+}
+_FOUND = {"pass": "no fault found", "warn": "needs a look", "fail": "**fault found**", "skip": "not run on this GPU", "off": "off in DCGM by default"}
+_CHECK = {"ok": "fine", "warn": "needs a look", "fail": "**fault found**", "unknown": "could not be read"}
+
+
+def _limit(s: Dict[str, Any]) -> str:
+    """What a good result means for this step: the limit it had to meet, or that nobody publishes one."""
+    use = s["use"]
+    if use == "nvbandwidth":
+        return "There is no official limit. PCIe Gen4 x16 carries at most 31.5 GB/s each way and Gen5 x16 63 GB/s. About half of what the same card reaches elsewhere means a slot with half the lanes."
+    if use == "stream":
+        return "There is no official limit, and no program reaches the data sheet. A clearly lower number than the same card elsewhere is a warning."
+    if use == "hpl":
+        return "HPL checks its own answer: the scaled error must stay under 16. For the speed there is no limit. Cards made for AI inference are slow in 64-bit math by design."
+    if use == "power":
+        return "DCGM reports a fault when a GPU stays under 75% of its power target. A weak power supply or cooler shows up here."
+    if use == "nccl":
+        return "There is no official limit. Compare it with a published result of the same machine."
+    if use == "burn":
+        return "Every result is compared with the right answer. One wrong result is a fault. A GPU that slows down a lot as it warms up needs better cooling."
+    return ""
+
+
+def _outcome(s: Dict[str, Any]) -> List[str]:
+    """What happened, in words, and what it had to meet. "ok" and "passed" say nothing to a reader."""
+    said = (s.get("summary") or "").rstrip(".")
+    if s["status"] == "ok" and s["use"] in ("nvbandwidth", "system"):
+        said = "Every measurement finished"
+    tests = s.get("tests") if s["use"] == "diag" else None
+    if tests and s["status"] in ("ok", "warn"):
+        ran = [k for k, v in tests.items() if v in ("pass", "warn")]
+        look = said.partition("warnings: ")[2]
+        said = f"DCGM ran {len(ran)} test{'s' if len(ran) != 1 else ''} and found no fault in the hardware" + (f". To look at: {look}" if look else "")
+    said = said[:1].upper() + said[1:]
+    lead = {"ok": "", "warn": "**Needs a look.** ", "fail": "**Fault found.** ", "failed": "**Fault found.** "}.get(s["status"], f"**{s['status'].capitalize()}.** ")
+    return [f"{lead}{said}.", ""] + ([f"What counts as good: {_limit(s)}", ""] if _limit(s) else [])
 
 
 def _inference(s: Dict[str, Any]) -> List[str]:
@@ -151,6 +204,49 @@ def _inference(s: Dict[str, Any]) -> List[str]:
         if good:
             out += [f"Fast enough: the share of requests with the first token within {good['ttft_ms']:,} ms and each next one within {good['tpot_ms']} ms on average.", ""]
     return out
+
+
+def _fetched(s: Dict[str, Any]) -> List[str]:
+    rows = s.get("downloads") or []
+    return ["## Model download", "", _line(["Model", "Size", "Time", "Speed"]), "|---|---:|---:|---:|"] + [_line([m["model"], f"{m['gb']:,.0f} GB", _span(m["seconds"]), f"{m['mbit_s'] / 1000:.1f} Gbit/s" if m["mbit_s"] else "-"]) for m in rows] + [
+        "", "From Hugging Face, while other tests ran on the machine.", ""] if rows else []
+
+
+_AGENTX = [("Users at once", lambda r: r["concurrency"]), ("Run", lambda r: f"{r['minutes']} min"), ("Output tokens/s", lambda r: _cell(r["output_tok_s"])), ("For each GPU", lambda r: _cell(r.get("output_tok_s_per_gpu"))),
+           ("Input tokens/s", lambda r: _cell(r.get("input_tok_s"))), ("Tokens/s for one user, p50", lambda r: _cell(r.get("user_tok_s_p50"))), ("First token, p50", lambda r: _wait_for(r, 50)),
+           ("First token, p90", lambda r: _wait_for(r, 90)), ("First token, p95", lambda r: _wait_for(r, 95)), ("Failed requests", lambda r: r["failed_requests"])]
+_COSTS = [("Users at once", lambda r: r["concurrency"]), ("GPU power (W)", lambda r: _cell(r.get("power_w"))), ("Output tokens per joule", lambda r: _cell(r.get("output_tok_per_joule"))), ("Prompt found in cache", lambda r: f"{r['cached_pct']:.0f}%" if r.get("cached_pct") is not None else "-"),
+          ("$ per 1M output tokens", lambda r: _usd(r["usd_per_million_output_tokens"])), ("$ per 1M tokens, in and out", lambda r: f"{r['usd_per_million_tokens']:.4f}" if r.get("usd_per_million_tokens") else "-"),
+          ("Sales per hour at full load", lambda r: f"${r['sales_usd_hour']:,.2f}" if r.get("sales_usd_hour") else "-"), ("Load that pays the rent", lambda r: f"{r['break_even_pct']}%" if r.get("break_even_pct") else "-"), ("Server start", lambda r: _span(r["start_seconds"]) if r.get("start_seconds") else "-")]
+
+
+def _wait_for(r: Dict[str, Any], p: int) -> str:
+    return _seconds(r[f"ttft_ms_p{p}"]) if r.get(f"ttft_ms_p{p}") else "-"
+
+
+def _agentx(s: Dict[str, Any]) -> List[str]:
+    rows, m, a = s.get("results") or [], s.get("prices") or {}, s.get("accuracy")
+    n = s.get("gpus") or 1
+    out = [f"## {s['model'].split('/')[-1]} on {n} GPU{'s' if n != 1 else ''}, used by coding agents", "",
+           "Each user is a recorded session of a coding agent that sends its next request when the last one is answered. Prompts are long, and most of each one is already in the server's cache.", ""]
+    best = _best(s)
+    if best and best.get("user_tok_s_p50"):
+        out += [f"With {best['concurrency']} users at once the machine writes {_cell(best['output_tok_s'])} tokens per second. Each user sees about {_cell(best['user_tok_s_p50'])} of them per second and waits {_seconds(best['ttft_ms_p50'])} for the first one.", ""]
+    for table in (_AGENTX, _COSTS):
+        out += [_line([k for k, _ in table]), "|" + "---:|" * len(table)] + [_line([f(r) for _, f in table]) for r in rows] + [""]
+    out += [f"With {r['concurrency']} users: {r['note']}." + "\n" for r in rows if r.get("note")]
+    if any(r.get("sales_usd_hour") for r in rows):
+        out += [f"Sales: every token of the hour sold at ${m['input']} for a million input tokens, ${m['cached']} for cached ones and ${m['output']} for output ({m['source']}, {m['date']}). Nobody sells every token, so look at the load that pays the rent. Staff, network and margin are not in it.", ""]
+    if a:
+        out += [f"Accuracy: {a['summary']}" + (f" (GSM8K, {a['tool']}). At least {a['at_least']:.0%} is the limit InferenceX uses." if "tool" in a else "."), ""]
+    return out + _reference(s)
+
+
+def _agentx_how(s: Dict[str, Any]) -> List[str]:
+    return [f"- Model: [{s['model']}](https://huggingface.co/{s['model']}), revision `{s.get('model_revision') or 'unknown'}`, on {s.get('gpus')} GPUs",
+            f"- Load: [AgentX](https://github.com/SemiAnalysisAI/InferenceX) by SemiAnalysis, agentx-harness {s.get('harness')}, sessions `{agentx.DATASETS[s['dataset']]}`, on the machine itself. An unofficial run: SemiAnalysis did not make or check it",
+            f"- Server: vLLM from `{s.get('image')}`, started again for every number of users. All settings are in result.json. Speculative tokens are accepted at a fixed rate where the settings say `synthetic`, because the recorded text is not real",
+            "- Rates count all tokens from the first request's start to the last one's end, without the warm-up. Speed for one user is 1 / the time between tokens. Definitions are InferenceX's"]
 
 
 def _compare(steps: List[Dict[str, Any]]) -> List[str]:
@@ -210,7 +306,7 @@ _SPEEDS = [("Matrix math", "bf16 TFLOPS", "tflops_bf16"), ("Matrix math", "32-bi
 
 
 def _system(s: Dict[str, Any]) -> List[str]:
-    out = ["## Speed of the machine", "", f"Result: **{s['status']}**. {s.get('summary', '')}.".replace("..", "."), ""]
+    out = ["## Speed of the machine", "", *_outcome(s)]
     if s.get("tests"):
         out += [_line(["Part", "Measured"]), "|---|---|"] + [_line(r) for r in _facts(s)] + [""]
     if s.get("gpus"):
@@ -246,7 +342,7 @@ def _load(s: Dict[str, Any]) -> List[str]:
 
 
 def _burn(s: Dict[str, Any]) -> List[str]:
-    out = [f"## Matrix math for {s['minutes']} minutes, every result checked", "", f"Result: **{s['status']}**. {s.get('summary', '')}.".replace("..", "."), ""]
+    out = [f"## Matrix math for {s['minutes']} minutes, every result checked", "", *_outcome(s)]
     if s.get("gpus"):
         out += [_line(["GPU", "Speed, 32-bit (TFLOPS)", "Speed lost", "Power (W)", "Share of power limit", "Hottest (C)", "Memory, hottest (C)", "Clock (MHz)", "To next GPU (GB/s)", "Wrong results"]), "|" + "---:|" * 10]
         out += [_line([g["gpu"], _cell(g["tflops"]), "-" if g["drop_pct"] is None else f"{g['drop_pct']}%", _cell(g.get("power_w")),
@@ -263,7 +359,7 @@ _LINKS = [("CPU to GPU", "GB/s", "to_gpu_gb_s"), ("GPU to CPU", "GB/s", "from_gp
 
 
 def _nvbandwidth(s: Dict[str, Any]) -> List[str]:
-    out = ["## Link speed, measured with NVIDIA nvbandwidth", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+    out = ["## Link speed, measured with NVIDIA nvbandwidth", "", *_outcome(s)]
     if s.get("gpus"):
         out += [_line(["GPU"] + [f"{a} ({b})" for a, b, _ in _LINKS]), "|" + "---:|" * (len(_LINKS) + 1)] + [_line([g["gpu"]] + [_cell(g.get(k)) for _, _, k in _LINKS]) for g in s["gpus"]] + [""]
     if s.get("pairs"):
@@ -273,13 +369,18 @@ def _nvbandwidth(s: Dict[str, Any]) -> List[str]:
 
 
 def _nccl(s: Dict[str, Any]) -> List[str]:
-    out = ["## All GPUs together, measured with NVIDIA's NCCL tests", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+    out = ["## All GPUs together, measured with NVIDIA's NCCL tests", "", *_outcome(s)]
     if len(s.get("tests") or []) > 1:
         out += [_line(["Test", "Best bus speed (GB/s)", "Largest message (MB)", "Bus speed there (GB/s)"]), "|---|" + "---:|" * 3]
         out += [_line([t["name"].replace("_", "-"), _cell(t["best_bus_gb_s"]), f"{t['largest_bytes'] / 2 ** 20:,.0f}", _cell(t["largest_bus_gb_s"])]) for t in s["tests"]] + [""] + _reference(s) + ["All-reduce by message size:", ""]
     if s.get("sizes"):
         out += [_line(["Message (MB)", "Time (us)", "Bus speed (GB/s)"]), "|" + "---:|" * 3] + [_line([f"{r['bytes'] / 2 ** 20:,.0f}", _cell(r["time_us"]), _cell(r["bus_gb_s"])]) for r in s["sizes"]] + [""]
     return out + ([] if len(s.get("tests") or []) > 1 else _reference(s))
+
+
+def _agentx_name(what: str) -> str:
+    m = re.search(r"^agentx_.*_(\d+)_users_", what)
+    return f"AgentX with {m.group(1)} users, output tokens/s for each GPU" if m else ""
 
 
 def _reference(s: Dict[str, Any]) -> List[str]:
@@ -289,14 +390,14 @@ def _reference(s: Dict[str, Any]) -> List[str]:
     if not rows:
         return []
     return (["Next to a published result of the same card and number of GPUs. Their software versions differ, so this is a guide, not a grade:", "", _line(["", "Here", "Published", "Share"]), "|---|" + "---:|" * 3]
-            + [_line([names.get(x["what"]) or x["what"].replace("nccl_", "NCCL ").replace("_gb_s", ", GB/s").replace("_", "-"), _cell(x["measured"]), f"[{_cell(x['reference'])}]({x['source']})", f"{x['pct']}%"]) for x in rows] + [""])
+            + [_line([names.get(x["what"]) or _agentx_name(x["what"]) or x["what"].replace("nccl_", "NCCL ").replace("_gb_s", ", GB/s").replace("_", "-"), _cell(x["measured"]), f"[{_cell(x['reference'])}]({x['source']})", f"{x['pct']}%"]) for x in rows] + [""])
 
 
 _STREAM = [("Copy", "GB/s", "copy_gb_s"), ("Scale", "GB/s", "scale_gb_s"), ("Add", "GB/s", "add_gb_s"), ("Triad", "GB/s", "triad_gb_s")]
 
 
 def _stream(s: Dict[str, Any]) -> List[str]:
-    out = ["## GPU memory speed, measured with NVIDIA STREAM", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+    out = ["## GPU memory speed, measured with NVIDIA STREAM", "", *_outcome(s)]
     if s.get("gpus"):
         out += [_line(["GPU"] + [f"{a} ({b})" for a, b, _ in _STREAM] + ["Triad, share of NVIDIA's peak"]), "|" + "---:|" * 6]
         out += [_line([g["gpu"]] + [_cell(g[k]) for _, _, k in _STREAM] + [f"{g['against_spec']['memory_gb_s']['pct']}%" if "memory_gb_s" in (g.get("against_spec") or {}) else "-"]) for g in s["gpus"]] + [""]
@@ -304,7 +405,7 @@ def _stream(s: Dict[str, Any]) -> List[str]:
 
 
 def _hpl(s: Dict[str, Any]) -> List[str]:
-    out = ["## 64-bit math over all GPUs, measured with NVIDIA HPL", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+    out = ["## 64-bit math over all GPUs, measured with NVIDIA HPL", "", *_outcome(s)]
     if s.get("runs"):
         out += [_line(["Run", "N", "NB", "P x Q", "Time (s)", "TFLOPS", "TFLOPS for each GPU"]), "|" + "---:|" * 7]
         out += [_line([i, f"{x['n']:,}", x["nb"], f"{x['p']} x {x['q']}", x["seconds"], x["tflops"], x["tflops_per_gpu"]]) for i, x in enumerate(s["runs"], 1)] + [""]
@@ -325,6 +426,10 @@ def markdown(doc: Dict[str, Any]) -> str:
     for s in doc["steps"]:
         if s["use"] == "vllm" and s.get("model"):
             out += _inference(s) if s.get("results") else [] if s["status"] == "skip" else [f"## {s['model'].split('/')[-1]} did not run", "", f"{s.get('summary') or 'See the error above'}.", ""]
+        elif s["use"] == "agentx" and s["status"] != "skip":
+            out += _agentx(s) if s.get("results") else [f"## {str(s.get('model')).split('/')[-1]} did not run", "", f"{s.get('summary') or 'See the error above'}.", ""]
+        elif s["use"] == "fetched":
+            out += _fetched(s)
         elif s["use"] == "system":
             out += _system(s)
         elif s["use"] == "burn":
@@ -336,14 +441,14 @@ def markdown(doc: Dict[str, Any]) -> str:
         elif s["use"] in ("stream", "hpl") and s["status"] != "skip":
             out += {"stream": _stream, "hpl": _hpl}[s["use"]](s)
         elif s["use"] in ("diag", "power"):
-            out += [f"## NVIDIA DCGM diagnostics, level {s.get('level')}" if s["use"] == "diag" else f"## {s['minutes']} minutes at rated power, with NVIDIA DCGM", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+            out += [f"## NVIDIA DCGM diagnostics, level {s.get('level')}" if s["use"] == "diag" else f"## {s['minutes']} minutes at rated power, with NVIDIA DCGM", "", *_outcome(s)]
             if s.get("tests"):
-                out += [_line(["DCGM test", "Result"]), "|---|---|"] + [_line([k, {"skip": "not run on this GPU", "off": "off in DCGM by default"}.get(v, v)]) for k, v in s["tests"].items()] + [""]
+                out += [_line(["DCGM test", "What it does", "Result"]), "|---|---|---|"] + [_line([k.replace("_", " "), _DCGM.get(k, "-"), _FOUND.get(v, v)]) for k, v in s["tests"].items()] + [""]
             if s.get("measured"):
                 out += ["What DCGM measured:", "", _line(["GPU"] + [f"{a} ({b})" for a, b, _ in _DIAG]), "|" + "---:|" * (len(_DIAG) + 1)]
                 out += [_line([g["gpu"]] + [_cell(g.get(k)) for _, _, k in _DIAG]) for g in s["measured"]] + [""]
         elif s["use"] == "shell":
-            out += [f"## {s.get('name')}", "", f"Result: **{s['status']}**. {s.get('summary', '')}.", ""]
+            out += [f"## {s.get('name')}", "", *_outcome(s)]
     if f:
         gpus = f.get("gpus") or []
         rows = [("GPU", f"{len(gpus)} x {gpus[0]['name']}, {round((gpus[0]['memory_mib'] or 0) / 1024)} GB each" if gpus else None), ("Provider", doc.get("provider")),
@@ -352,7 +457,7 @@ def markdown(doc: Dict[str, Any]) -> str:
                 ("Operating system", f"{f['os'].capitalize()} {f['os_version']}, kernel {f['kernel']}")]
         out += ["## The machine", "", _line(["Part", "Value"]), "|---|---|"] + [_line([k, v]) for k, v in rows if v] + [""]
         checks = [c for c in doc["host"]["checks"] if c["status"] != "skip"] + ([{"id": "after the load", **doc["after"]}] if doc.get("after") else [])
-        out += ["### Health checks", "", _line(["Check", "Result", "Detail"]), "|---|---|---|"] + [_line([c["id"], c["status"], c["summary"]]) for c in checks] + [""]
+        out += ["### Health checks", "", _line(["Check", "Result", "Detail"]), "|---|---|---|"] + [_line([c["id"], _CHECK.get(c["status"], c["status"]), c["summary"]]) for c in checks] + [""]
     out += ["## How it was measured", ""]
     for s in doc["steps"]:
         if s["use"] == "system":
@@ -364,6 +469,8 @@ def markdown(doc: Dict[str, Any]) -> str:
                     f"- Server: vLLM {s.get('vllm_version') or '(version unknown)'}" + (f" with `{flags}`" if flags else "") + ". Prefix caching is off, because repeated prompts would look faster than they are",
                     f"- Image: `{s.get('image')}` (`{s.get('image_digest') or 'digest unknown'}`)", *_load(s),
                     "- Power is the mean while the GPUs were busy. " + ("Cost is the hourly price divided by the output tokens at that load" if any(r["usd_per_million_output_tokens"] is not None for r in s["results"]) else "No cost per token: this run is too short for one, or no price was given")]
+        elif s["use"] == "agentx" and s.get("results"):
+            out += _agentx_how(s)
         elif s["use"] == "diag":
             out += [f"- Diagnostics: `dcgmi diag -r {s.get('level')}` from NVIDIA's image `{s.get('image')}` (`{s.get('image_digest') or 'digest unknown'}`)"]
         elif s["use"] == "power":
@@ -435,7 +542,7 @@ def text(doc: Dict[str, Any], con: Any) -> str:
     s, f, width = con.s, (doc.get("host") or {}).get("facts") or {}, min(max(con.width, 60), 110)
     pair = lambda k, v: "\n".join(_wrapped(f"  {k:<10}{v}", 12, width + 12)).replace(f"  {k:<10}", "  " + s(f"{k:<10}", "gray"), 1)      # noqa: E731
     out = ["", s(title(doc), "bold"), ""]
-    word = {"ok": "Passed", "failed": "Failed"}.get(doc["status"], doc["status"])
+    word = {"ok": "No fault found", "warn": "Finished, something needs a look", "failed": "Did not finish" if doc["error"] else "Fault found"}.get(doc["status"], doc["status"])
     out.append("  " + s(f"{'Result':<10}", "gray") + s(word, _TONE.get(doc["status"], "gray"), "bold"))
     about = [("Provider", doc.get("provider")), ("Price", f"${doc['price_usd_hour']:.2f} per hour" if doc.get("price_usd_hour") else None),
              ("Profile", f"{doc['profile']['name']} (test {doc['test_id']})")]
@@ -462,9 +569,18 @@ def text(doc: Dict[str, Any], con: Any) -> str:
             if out[-1] == "":
                 out.pop()
             continue
-        name = f"Burn-in: {step.get('minutes')} minutes" if step["use"] == "burn" else "Speed of the machine" if step["use"] == "system" else "Security check" if step["use"] == "security" else f"NVIDIA DCGM power test: {step.get('minutes')} minutes" if step["use"] == "power" else _TITLE[step["use"]] if step["use"] in _TITLE else step.get("name") or f"GPU diagnostics (DCGM level {step.get('level')})"
+        if step["use"] == "fetch":
+            out.pop()
+            continue
+        name = f"AgentX: {step.get('model')}" if step["use"] == "agentx" else "Model download" if step["use"] == "fetched" else f"Burn-in: {step.get('minutes')} minutes" if step["use"] == "burn" else "Speed of the machine" if step["use"] == "system" else "Security check" if step["use"] == "security" else f"NVIDIA DCGM power test: {step.get('minutes')} minutes" if step["use"] == "power" else _TITLE[step["use"]] if step["use"] in _TITLE else step.get("name") or f"GPU diagnostics (DCGM level {step.get('level')})"
         out.append(s(name, "bold") + "  " + s(step["status"], _TONE.get(step["status"], "gray")))
         out += _wrapped("  " + step["summary"], 2, width) if step.get("summary") else []
+        if step["use"] == "agentx":
+            out += _wrapped(f"  Accuracy: {step['accuracy']['summary']}", 2, width) if step.get("accuracy") else []
+            out += [""] + _table(s, [("Users", ""), ("Run", "min"), ("Output", "tok/s"), ("Each user", "tok/s"), ("TTFT", "p50 ms"), ("TTFT", "p95 ms"), ("Power", "W"), ("Cost", "$/1M out"), ("Cached", "%"), ("Failed", ""), ("CPU", "%")],
+                                 [[str(r["concurrency"]), str(r["minutes"]), _fixed(r["output_tok_s"], 0), _fixed(r.get("user_tok_s_p50"), 0), _fixed(r["ttft_ms_p50"], 0), _fixed(r.get("ttft_ms_p95"), 0), _fixed(r.get("power_w"), 0),
+                                   _usd(r["usd_per_million_output_tokens"]), _fixed(r.get("cached_pct"), 0), str(r["failed_requests"]), _fixed(r.get("cpu_busy_pct"), 0)] for r in step.get("results") or []])
+            out += [y for r in step.get("results") or [] if r.get("note") for y in _wrapped(f"  {r['concurrency']} users: {r['note']}", 4, width)]
         if step["use"] == "stream" and step.get("gpus"):
             out += [""] + _table(s, [("GPU", "")] + [(a, b) for a, b, _ in _STREAM], [[str(g["gpu"])] + [_fixed(g[k], 1) for _, _, k in _STREAM] for g in step["gpus"]])
         for x in step.get("against") or []:

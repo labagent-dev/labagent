@@ -12,6 +12,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 
+from . import agentx
+
 DIR, CARDS = Path(__file__).with_name("profiles"), Path(__file__).with_name("cards")
 DCGM = "nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubuntu24.04"      # NVIDIA's image, with the test programs for CUDA 12 and 13
 AIPERF = "nvcr.io/nvidia/ai-dynamo/aiperf:0.15.0"               # NVIDIA's load generator, 0.5 GB
@@ -28,8 +30,9 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {"diag": {"level": 2, "image": DCGM, "time
                                        "security": {}, "system": {"seconds": 10, "disk_gb": 4, "network": True, "gpu": True, "cache": "labagent-hf"}, "burn": {"minutes": 15, "memory": 0.85},
                                        "nvbandwidth": {"image": DCGM}, "nccl": {"image": PYTORCH, "max_bytes": "4G", "tests": ["all_reduce"]}, "cmax": {"version": CMAX},
                                        "power": {"image": DCGM, "minutes": 15}, "stream": {"image": HPC, "elements": 1308622848},
-                                       "hpl": {"image": HPC, "gpus": "all", "sample": "", "mem_gib": 16, "env": {}, "repeats": 3}}
-REQUIRED = {"diag": (), "vllm": ("image", "model"), "shell": ("name", "run"), "burn": ("image",), "system": ("image",), "security": (), "nvbandwidth": (), "nccl": (), "cmax": (), "power": (), "stream": (), "hpl": ()}
+                                       "hpl": {"image": HPC, "gpus": "all", "sample": "", "mem_gib": 16, "env": {}, "repeats": 3},
+                                       "fetch": {}, "fetched": {"timeout_min": 240}, "agentx": agentx.DEFAULTS}
+REQUIRED = {"diag": (), "vllm": ("image", "model"), "shell": ("name", "run"), "burn": ("image",), "system": ("image",), "security": (), "nvbandwidth": (), "nccl": (), "cmax": (), "power": (), "stream": (), "hpl": (), "fetch": (), "fetched": (), "agentx": ("image", "model")}
 # Flags the bench sets itself, or that would put a secret on a command line and in the published result.
 OWN_FLAGS = ("model", "revision", "tensor-parallel-size", "host", "port", "seed", "served-model-name", "api-key", "hf-token",
              "enable-prefix-caching", "no-enable-prefix-caching")
@@ -101,11 +104,8 @@ def card_vars(facts: Dict[str, Any]) -> Dict[str, Any]:
 def reference(facts: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Published results of this exact card and number of GPUs, each with its source: {"hpl_tflops_per_gpu": {"value": 34.4, "source": ...}}."""
     gpus = facts.get("gpus") or []
-    for n in card_names() if gpus else ():
-        for r in yaml.safe_load((CARDS / f"{n}.yaml").read_text(encoding="utf-8")).get("references") or []:
-            if r["name"] == gpus[0]["name"] and r["gpus"] == len(gpus):
-                return {k: {"value": v, "source": r["source"]} for k, v in r["values"].items()}
-    return {}
+    return {k: {"value": v, "source": r["source"]} for n in (card_names() if gpus else ())
+            for r in yaml.safe_load((CARDS / f"{n}.yaml").read_text(encoding="utf-8")).get("references") or [] if r["name"] == gpus[0]["name"] and r["gpus"] == len(gpus) for k, v in r["values"].items()}
 
 
 _VAR = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
@@ -244,8 +244,14 @@ def check(doc: Dict[str, Any]) -> Dict[str, Any]:
             if not isinstance(raw.get(k), str) or not raw[k].strip():
                 raise ProfileError(f"the {use} step needs `{k}`")
         s = {**copy.deepcopy(DEFAULTS[use]), **raw}
-        {"diag": _diag, "vllm": _vllm, "shell": _shell, "burn": _burn, "system": _system, "security": lambda s: None, "nvbandwidth": _tool, "nccl": _tool, "cmax": _tool, "power": _tool, "stream": _tool, "hpl": _tool}[use](s)
+        {"diag": _diag, "vllm": _vllm, "shell": _shell, "burn": _burn, "system": _system, "security": lambda s: None, "nvbandwidth": _tool, "nccl": _tool, "cmax": _tool, "power": _tool, "stream": _tool, "hpl": _tool,
+         "fetch": lambda s: None, "fetched": lambda s: _count("fetched", "timeout_min", s["timeout_min"]), "agentx": lambda s: agentx.check(s, ProfileError, _count, _needs, _NAME, _REF)}[use](s)
         steps.append(s)
+    order = [s["use"] for s in steps]
+    if order.count("fetch") > 1 or order.count("fetched") != order.count("fetch") or "fetch" in order and order.index("fetched") < order.index("fetch"):
+        raise ProfileError("a profile has one fetch step, which starts the downloads, and one fetched step after it, which waits for them")
+    if "fetch" in order and not {"agentx", "vllm"} & set(order[order.index("fetched"):]):
+        raise ProfileError("the fetch step downloads the models of the steps after `fetched`, and there are none")
     if not steps:
         raise ProfileError("the profile has no steps")
     return {"name": doc["name"], "description": str(doc.get("description") or ""), "needs": needs, "metrics": doc.get("metrics", False), "steps": steps}
@@ -379,7 +385,7 @@ def for_cuda12(doc: Dict[str, Any]) -> Dict[str, Any]:
 
 def fingerprint(doc: Dict[str, Any]) -> str:
     """Two results with the same fingerprint ran the same test, whatever the profile was called. Where files are cached and what is skipped does not matter."""
-    steps = [{k: v for k, v in s.items() if k not in ("cache", "start_timeout_min", "timeout_min", "needs", "cost", "on_failure") and not (k == "aiperf_image" and s["client"] == "vllm")} for s in doc["steps"]]
+    steps = [{k: v for k, v in s.items() if k not in ("prices", "cache", "start_timeout_min", "timeout_min", "needs", "cost", "on_failure") and not (k == "aiperf_image" and s["client"] == "vllm")} for s in doc["steps"] if s["use"] not in ("fetch", "fetched")]
     steps = [{k: v for k, v in s.items() if v or k not in ("warmups_per_user", "goodput")} for s in steps]      # settings that came later: unused, they change nothing
     steps = [{**s, "version": SYSTEM_VERSION} if s["use"] == "system" else s for s in steps]
     return hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:12]

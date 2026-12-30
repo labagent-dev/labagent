@@ -64,6 +64,7 @@ class HostSpec:
     shade_cloud: bool = True
     tags: List[str] = field(default_factory=list)
     jupyter_password: Optional[str] = None           # the cloud starts its own JupyterLab, protected by this (clouds with builtin_jupyter only)
+    disk_gb: int = 0                # size of the VM's disk, on clouds that sell it apart (jarvislabs). 0 = the cloud's or labagent's usual size
     ports: List[int] = field(default_factory=list)   # TCP ports the machine must publish besides SSH (a container has none open by default)
 
 
