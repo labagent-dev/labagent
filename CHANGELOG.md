@@ -7,6 +7,7 @@
   lm-evaluation-harness, and what the node costs and could earn. Runs are unofficial. New steps `fetch` and `fetched` download large models in the background while other tests run.
 - `--metrics` comes with the dashboards of NVIDIA, vLLM (three) and Node Exporter Full, and records 21 readings per GPU instead of 6: also tensor cores, memory and PCIe traffic, NVLink, slowdowns, memory errors and energy.
   `metrics.csv` has a column for each. While a model runs, Prometheus also reads the vLLM server.
+  labagent opens the ssh tunnel to Grafana itself and prints the address. It picks a free port, so several tests can run at once.
 - JarvisLabs: `disk_gb` in a launch file sets the size of the disk (200 GB if you leave it out).
 - Results say how long the launch took (request to first login), how long each step took, and what the test cost. `labagent delete` records the length and cost of the whole rental in `~/.labagent/rentals/`.
 - `scripts/bench_db.py` turns every result and rental into one SQLite database with a ranking per metric, between runs with the same comparison id only.

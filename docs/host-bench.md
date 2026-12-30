@@ -263,7 +263,7 @@ Grafana has these dashboards. All but the first are other people's, unchanged, e
 | Performance Statistics, Query Statistics | [vLLM](https://github.com/vllm-project/vllm/tree/main/examples/observability/dashboards) | Waiting time and speed as percentiles, size of the requests |
 | Node Exporter Full | [Grafana 1860](https://grafana.com/grafana/dashboards/1860) | CPU, memory, disk and network of the machine |
 
-- **Live:** labagent prints an `ssh -L` command. Run it in another terminal and open http://localhost:3000. No login is needed, because all of them listen on the machine's own 127.0.0.1 only and nothing is open to the network.
+- **Live:** labagent opens an ssh tunnel by itself and prints the address, for example `Grafana: http://localhost:3000`. If that port is taken, for example by another test, it uses the next free one. The tunnel closes when the test ends. No login is needed, because all of them listen on the machine's own 127.0.0.1 only and nothing is open to the network.
 - **Saved:** `metrics.csv` has every GPU reading with the time and the step it belongs to. `metrics.svg` is a chart of temperature, power and clock, ready for a page or a slide.
 - **Afterwards** the containers and their data are removed from the machine. Take screenshots and recordings of Grafana while the test runs.
 - Trouble with the metrics gives a warning and never stops the test. The test id stays the same, and `report.md` says that the metrics ran.

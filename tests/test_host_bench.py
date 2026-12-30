@@ -707,7 +707,7 @@ def test_metrics_are_recorded_next_to_the_burn_and_saved(m, tmp_path, capsys):
     script = next(s for s in m.scripts if "create --name labagent-grafana" in (s or ""))
     assert all(f"get {name} {url} {digest}" in script for name, url, digest in metrics.DASHBOARDS) and "job_name: vllm" in script
     # The dashboards cannot be fetched here: a warning, and the readings are recorded all the same
-    assert "no dashboard for nvidia-dcgm vllm" in err
+    assert "no dashboard for nvidia-dcgm vllm" in err and "could not open the tunnel" in err
 
 
 def test_the_csv_has_the_units_its_columns_name():
