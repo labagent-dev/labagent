@@ -156,7 +156,7 @@ A profile runs a test. It downloads containers and puts load on the machine, so 
 
 Every setting: labagent host bench --help
 """
-SHOWN = ("smoke", "burn", "llm")
+SHOWN = ("smoke", "burn", "llm", "core")
 
 
 def audit_help() -> str:
