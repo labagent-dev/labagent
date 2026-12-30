@@ -1,4 +1,4 @@
-# Benchmark a GPU machine
+# Benchmark a GPU machine: health check, burn-in and LLM speed
 
 `labagent audit TARGET --profile NAME` logs in to a GPU machine over ssh, checks it, runs a **profile** and writes a result you can publish. The same profile runs on any machine, so results compare.
 
