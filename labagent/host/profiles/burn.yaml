@@ -1,13 +1,12 @@
 # Is the machine healthy under load? About an hour with 1 to 4 GPUs, over two hours with 8.
-# 1. NVIDIA DCGM level 4: drives each GPU to its rated power, stresses the memory and PCIe, and more where NVIDIA allows it for the GPU model.
-# 2. labagent's own load: every result compared, for as long as you like (--param burn.minutes=60).
+# 1. NVIDIA DCGM level 4: compute, memory and PCIe under stress, and more where NVIDIA allows it for the GPU model.
+# 2. NVIDIA DCGM's power test, longer than NVIDIA's own 2 minutes: every GPU at its rated power at the same time (--param power.minutes=60).
 name: burn
-description: Burn-in. NVIDIA DCGM level 4, then 15 minutes of checked matrix math. About an hour
-needs: {vram_gb: 8, disk_gb: 50}
+description: Burn-in with NVIDIA DCGM. Level 4, then 15 minutes at rated power. About an hour, over two with 8 GPUs
+needs: {vram_gb: 8, disk_gb: 20}
 metrics: true              # record heat, power and clock, live in Grafana. --no-metrics turns it off for one run
 steps:
   - use: diag
     level: 4
-  - use: burn
-    image: vllm/vllm-openai:v0.36.0
+  - use: power
     minutes: 15

@@ -1,0 +1,4 @@
+# NVIDIA L40S: slow 64-bit math by design, so HPL gets a small matrix. The DCGM power test is the real load
+match: ["NVIDIA L40S"]
+memory_gb: 48.3
+vars: {hpl_gb: 16}

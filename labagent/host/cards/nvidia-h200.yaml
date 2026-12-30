@@ -1,0 +1,4 @@
+# NVIDIA H200. HPL uses the input files NVIDIA ships for it.
+match: ["NVIDIA H200", "NVIDIA H200 NVL"]
+memory_gb: 150.7
+vars: {hpl_sample: HPL-H200}

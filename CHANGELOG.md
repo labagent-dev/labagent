@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The built-in profiles test the GPUs with NVIDIA's own tools only. New steps: `power` (DCGM's power test, for as long as you like), `stream` and `hpl` (NVIDIA HPC Benchmarks),
+  and `nccl` now runs five tests. `smoke` runs DCGM level 2 and nvbandwidth, `burn` and `burn-long` run DCGM only, and AIPerf measures every model.
+  labagent's own PyTorch tests stay as steps for your own profiles. **All test ids changed: do not compare with results of older versions.**
+- Settings follow the card. `labagent/host/cards/` holds models, users and matrix sizes per amount of GPU memory and per card, and profiles use them with Ansible's words: `vars`, `when`, `loop`, `{{ name }}`.
+  Only the card and the number of GPUs decide the load, so the same card gets the same test on every cloud. `--param card=nvidia-b200 --param gpu_count=8 --dry-run` shows the commands for a machine you do not have.
+- New profiles for a full 8x B200 node: `b200-burn` (acceptance test) and `b200-node` (the run to publish, with NVIDIA's own HPL input for this node and DeepSeek-R1 over all 8 GPUs). They refuse any other machine.
+- HPL, STREAM and NCCL results are put next to published results of the same card, with the source. Under 90% of a healthy machine is a warning.
+- A report that used a step nobody has verified on real hardware yet is a draft and says which step.
 - New profile `core`, the run to publish: SemiAnalysis's ClusterMAX audit, NVIDIA DCGM level 3, NVIDIA nvbandwidth, NVIDIA's NCCL test, the burn-in, and two models measured by NVIDIA AIPerf.
   New steps for your own profile: `nvbandwidth`, `nccl`, `cmax`. New in `vllm`: `goodput` (share of requests within a time limit) and `warmups_per_user`.
 - Every result has a comparison id: the exact card, number of GPUs, power limit, ECC and test. Only results with the same one compare.

@@ -51,6 +51,10 @@ NCCL = """# nccl-tests version 2.17.8 nccl-headers=22902 nccl-library=22902
     67108864      16777216     float     sum      -1   579.57  115.79  390.50       0     0.59  113937    0.00       0
 # Out of bounds values : 0 OK
 """
+DATA = Path(__file__).with_name("data")
+# Real logs of an H100, from https://github.com/KempnerInstitute/nvidia-hpc-benchmarks (Apache-2.0), shortened (lines left out, the residual cut to 9 digits). The lines "@@" are labagent's.
+STREAM, HPL = (DATA / "stream-h100.txt").read_text(), (DATA / "hpl-h100-1gpu.txt").read_text()
+MATRIX = "name: matrix\nmetrics: true\nneeds: {vram_gb: 8, disk_gb: 50}\nsteps:\n  - {use: diag, level: 4}\n  - {use: burn, image: 'vllm/vllm-openai:v0.36.0', minutes: 15}\n"
 CMAX = "FAIL     Software / Perf  [software.perf.installed]\n         Observed: false\n\n4 failed, 13 warnings, 14 passed, 50 skipped\nrun 'cmax audit -vv'\n@@ rc 0\n"
 
 
@@ -88,6 +92,8 @@ class Box(Machine):
         self.nvb, self.nccl, self.nccl_rc, self.cmax, self.burn_ends = nvb(), NCCL, 0, CMAX, "only-with-a-model-after-it"
         self.system, self.broken = system_log(), "nothing-is-broken"
         self.logs = "CUDA out of memory\n"
+        self.stream, self.hpl, self.matrix = STREAM, HPL * 3, str(tmp / "matrix.yaml")
+        Path(self.matrix).write_text(MATRIX)                    # a profile of your own with labagent's matrix math: no built-in one uses it
         self.grafana_rc, self.range_rc, self.range = 0, 0, lambda t: {"data": {"result": [{"metric": {"gpu": "0"}, "values": [[t, "40"], [t + 5, "71"]]}]}}
 
     def build(self):
@@ -100,6 +106,8 @@ class Box(Machine):
         (self.bodies / "logs").write_text(self.logs)
         (self.bodies / "nvb.json").write_text(self.nvb)
         (self.bodies / "nccl.txt").write_text(self.nccl)
+        (self.bodies / "stream.txt").write_text(self.stream)
+        (self.bodies / "hpl.txt").write_text(self.hpl)
         (self.bodies / "range.json").write_text(json.dumps(self.range(int(time.time()))))
         (self.bodies / "aiperf.json").write_text(json.dumps(self.aiperf))
         (self.bodies / "result.json").write_text(json.dumps(self.result))
@@ -115,6 +123,8 @@ case "$*" in
   "run -d"*BURN_MINUTES*{self.burn_ends}*) : >"$BODIES/is_burn";;
   "run -d"*cloud-native/dcgm*) : >"$BODIES/is_diag";;
   *plugins/cuda*/nvbandwidth*) cat "$BODIES/nvb.json";;
+  *stream-gpu-test.sh*) cat "$BODIES/stream.txt";;
+  *hpl.sh*) cat "$BODIES/hpl.txt";;
   *all_reduce_perf*) cat "$BODIES/nccl.txt"; exit {self.nccl_rc};;
   "run -d"*{self.broken}*) echo 'no such model' >&2; exit 1;;
   *"rm -f labagent-bench") rm -f "$BODIES/is_diag" "$BODIES/is_system" "$BODIES/is_burn";;
@@ -173,7 +183,7 @@ def go(m, tmp_path, *flags):
     return rc, doc, out
 
 
-FAST = ("--param", "vllm.concurrency=1", "--param", "vllm.repeats=2")
+FAST = ("--param", "vllm.client=vllm", "--param", "vllm.concurrency=1", "--param", "vllm.repeats=2")
 
 
 def test_a_full_run_on_one_a6000_writes_a_result_and_a_report(m, tmp_path, capsys):
@@ -192,7 +202,7 @@ def test_a_full_run_on_one_a6000_writes_a_result_and_a_report(m, tmp_path, capsy
     assert top["slug"] == "qwen3-8b-on-rtx-a6000-example-cloud" and top["gpu"] == "RTX A6000" and top["provider"] == "Example Cloud"
     assert "40 output tokens per second with 1 user, first token in 90 ms, $3.681 per million" in top["description"]
     assert top["draft"] is True and top["draft_reason"] == "fewer than 3 repeats"
-    assert "labagent audit user@address --profile qwen3-8b --param vllm.concurrency=1 --param vllm.repeats=2" in md
+    assert "labagent audit user@address --profile qwen3-8b --param vllm.client=vllm --param vllm.concurrency=1 --param vllm.repeats=2" in md
     shown = capsys.readouterr().out
     assert "Passed" in shown and "$/1M out" in shown and "3.681" in shown and "Example Cloud" in shown
     assert "|--" not in shown and "**" not in shown and "sha256" not in shown      # a table for people, not Markdown
@@ -311,7 +321,7 @@ def burn_log(speeds=(30.0, 30.0, 29.8), bad=0, memory=0, reasons=4, done=True, g
 
 def test_a_burn_run_reports_every_gpu_and_removes_its_container(m, tmp_path):
     m.state_text, m.logs = "false", burn_log()
-    rc, doc, out = go(m, tmp_path, "--profile", "burn")
+    rc, doc, out = go(m, tmp_path, "--profile", m.matrix)
     step = doc["steps"][1]
     assert rc == 0 and step["status"] == "ok" and step["gpus"][0]["power_w"] == 298 and step["gpus"][0]["temperature_c_max"] == 83
     log = m.log.read_text()
@@ -325,7 +335,7 @@ def test_the_burn_profile_runs_dcgm_level_4_from_nvidias_image_and_installs_noth
     assert go(m, tmp_path, "--profile", "burn")[0] == 0
     log, scripts = m.log.read_text(), "".join(s or "" for s in m.scripts)
     assert "dcgmi diag -r 4 -j" in log and "nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubuntu24.04 -n -b 127.0.0.1" in log
-    assert log.index("dcgmi diag -r 4") < log.index("BURN_MINUTES") and "apt-get" not in scripts
+    assert log.index("dcgmi diag -r 4") < log.index("dcgmi diag -r targeted_power -p 'targeted_power.test_duration=900;targeted_power.is_allowed=true' -j") and "BURN" not in log and "apt-get" not in scripts
     for name in ("burn", "burn-long"):
         assert profile.load(name)["steps"][0]["level"] == 4
 
@@ -336,7 +346,7 @@ def test_the_burn_profile_runs_dcgm_level_4_from_nvidias_image_and_installs_noth
 def test_dcgm_that_does_not_pass_stops_the_burn_run_and_is_never_a_skip(m, tmp_path, capsys, change, why):
     for k, v in change.items():
         setattr(m, k, v)
-    rc, doc, out = go(m, tmp_path, "--profile", "burn")
+    rc, doc, out = go(m, tmp_path, "--profile", m.matrix)
     assert rc == 1 and why in doc["error"] and [s["status"] for s in doc["steps"]] == ["fail"]
     assert "BURN_MINUTES" not in m.log.read_text() and m.log.read_text().count("rm -f labagent-bench\n") == 1
     if doc["steps"][0].get("tests", {}).get("targeted_power") == "fail":
@@ -346,7 +356,7 @@ def test_dcgm_that_does_not_pass_stops_the_burn_run_and_is_never_a_skip(m, tmp_p
 
 def test_wrong_results_fail_the_burn_run(m, tmp_path):
     m.state_text, m.logs = "false", burn_log(bad=1)
-    rc, doc, _ = go(m, tmp_path, "--profile", "burn")
+    rc, doc, _ = go(m, tmp_path, "--profile", m.matrix)
     assert rc == 1 and "computed 3 wrong results" in doc["error"]
 
 
@@ -379,13 +389,13 @@ def test_a_dropped_connection_does_not_end_the_burn_test(m, tmp_path):
                 return inner.run(command, stdin, timeout)
         return Runner()
     m.ssh = ssh
-    assert go(m, tmp_path, "--profile", "burn")[0] == 0 and drops == [0]
+    assert go(m, tmp_path, "--profile", m.matrix)[0] == 0 and drops == [0]
 
 
 def test_a_burn_test_that_never_stops_is_ended(m, tmp_path):
     m.state_text = "true"
     m.build()
-    d = bench.Bench(profile.load("burn"), lambda s, t: (0, "true\n" if "State.Running" in s else "free_kb=900000000\n", ""), lambda _: None, sleep=lambda s: now.__setitem__(0, now[0] + 600), clock=lambda: now[0])
+    d = bench.Bench(profile.load(m.matrix), lambda s, t: (0, "true\n" if "State.Running" in s else "free_kb=900000000\n", ""), lambda _: None, sleep=lambda s: now.__setitem__(0, now[0] + 600), clock=lambda: now[0])
     now = [0.0]
     with pytest.raises(bench.BenchError, match="did not stop"):
         d._burn(d.profile["steps"][1], {}, 0)
@@ -498,13 +508,13 @@ def test_a_report_of_a_run_that_never_reached_the_gpu():
 # ---- the speed of the machine, several models, several profiles ----
 
 def test_smoke_measures_every_part_of_the_machine_and_a_tiny_model(m, tmp_path, capsys):
-    m.result["completed"] = 1000
+    m.system = system_log(gpus=0)
     rc, doc, out = go(m, tmp_path, "--profile", "smoke", "--provider", "Example Cloud")
-    assert rc == 0 and [s["use"] for s in doc["steps"]] == ["security", "system", "vllm"]
+    assert rc == 0 and [s["use"] for s in doc["steps"]] == ["security", "diag", "nvbandwidth", "system", "vllm"]
     md, shown = (out / "report.md").read_text(), capsys.readouterr().out
     for part in ("AMD EPYC", "2,000 MB/s read", "150,000 IOPS", "4,000 Mbit/s down", "3,000 Mbit/s", "60.0 GB/s read", "CUDA 13.2", "1,200 events/s"):
         assert part in md and part in " ".join(shown.split()), part
-    assert "31.5" in md and "650" in md and max(map(len, shown.splitlines())) <= 110
+    assert "SYSTEM_SKIP=gpu " in m.log.read_text() and "27.0" in md and max(map(len, shown.splitlines())) <= 110
     outside = [s.split("python3 -c")[0] for s in m.scripts if s and "apt-get -s" not in s]      # -s only simulates: tests/test_host_security.py guards that script
     assert len(outside) > 5 and not any("apt-get" in s for s in outside)                        # installs only inside the container
 
@@ -598,7 +608,7 @@ def test_a_model_that_does_not_fit_is_skipped_and_the_others_run(m, tmp_path, ca
     md = (out / "report.md").read_text()
     top = yaml.safe_load(md.split("---\n")[1])
     assert top["title"] == "RTX A6000 at Example Cloud: LLM inference benchmarks" and top["slug"] == "rtx-a6000-llm-benchmarks-example-cloud" and top["draft"] is False
-    assert "## Models compared" in md and "| gpt-oss-20b | 40.0 |" in md and "not run: openai/gpt-oss-120b needs" in md
+    assert "## Models compared" in md and "| gpt-oss-20b | 44.0 |" in md and "not run: openai/gpt-oss-120b needs" in md
     assert max(map(len, capsys.readouterr().out.splitlines())) <= 110
 
 
@@ -617,8 +627,8 @@ def test_too_little_disk_skips_and_no_model_at_all_is_an_error(m, tmp_path):
 
 def test_several_profiles_make_one_run_with_one_report(m, tmp_path):
     prof = profile.load("smoke,burn,llm")
-    assert prof["name"] == "smoke-burn-llm" and prof["needs"] == {"vram_gb": 8, "disk_gb": 50}
-    assert [s["use"] for s in prof["steps"]] == ["security", "system", "vllm", "diag", "burn"] + ["vllm"] * 4
+    assert prof["name"] == "smoke-burn-llm" and prof["needs"] == {"vram_gb": 8, "disk_gb": 45}
+    assert [s["use"] for s in prof["steps"]] == ["security", "diag", "nvbandwidth", "system", "vllm", "diag", "power"] + ["vllm"] * 4
     assert [s["model"] for s in profile.load("smoke,llm", model="Qwen/Qwen3-4B")["steps"] if s["use"] == "vllm"] == ["Qwen/Qwen3-4B"]
     with pytest.raises(profile.ProfileError, match="no profile"):
         profile.load("smoke,nope")
@@ -673,8 +683,8 @@ def test_aiperf_alone_and_its_failures(m, tmp_path):
 
 
 def test_the_client_is_part_of_the_test_id_and_the_unused_image_is_not():
-    base = profile.fingerprint(profile.load("qwen3-8b"))
-    assert base == profile.fingerprint(profile.load("qwen3-8b", params=["vllm.aiperf_image=x:1"])) != profile.fingerprint(profile.load("qwen3-8b", params=["vllm.client=both"]))
+    base = profile.fingerprint(profile.load("qwen3-8b", params=["vllm.client=vllm"]))
+    assert base == profile.fingerprint(profile.load("qwen3-8b", params=["vllm.client=vllm", "vllm.aiperf_image=x:1"])) != profile.fingerprint(profile.load("qwen3-8b", params=["vllm.client=both"]))
     with pytest.raises(profile.ProfileError, match="vllm, aiperf or both"):
         profile.load("qwen3-8b", params=["vllm.client=genai-perf"])
 
@@ -685,7 +695,7 @@ def test_a_very_slow_machine_is_still_a_measured_one():
 
 def test_metrics_are_recorded_next_to_the_burn_and_saved(m, tmp_path, capsys):
     m.state_text, m.logs = "false", burn_log()
-    rc, doc, out = go(m, tmp_path, "--profile", "burn")                   # by itself: the profile says so
+    rc, doc, out = go(m, tmp_path, "--profile", m.matrix)                   # by itself: the profile says so
     err, log = capsys.readouterr().err, m.log.read_text()
     assert rc == 0 and doc["metrics"]["status"] == "ok" and "127.0.0.1:3000:127.0.0.1:13000" in err
     rows = (out / "metrics.csv").read_text().splitlines()
@@ -697,7 +707,7 @@ def test_metrics_are_recorded_next_to_the_burn_and_saved(m, tmp_path, capsys):
 
 def test_the_profile_decides_about_metrics_and_a_flag_wins(m, tmp_path, capsys):
     m.state_text, m.logs = "false", burn_log()
-    rc, doc, out = go(m, tmp_path, "--profile", "burn", "--no-metrics")
+    rc, doc, out = go(m, tmp_path, "--profile", m.matrix, "--no-metrics")
     assert rc == 0 and "metrics" not in doc and doc["profile"]["metrics"] is False and "labagent-grafana" not in m.log.read_text()
     assert [profile.load(n)["metrics"] for n in ("burn", "smoke", "llm", "smoke,burn,llm", "smoke,llm")] == [True, False, False, True, False]
     for flags, there in ((["burn"], True), (["burn", "--no-metrics"], False), (["smoke"], False), (["smoke", "--metrics"], True)):
@@ -717,7 +727,7 @@ def test_trouble_with_the_metrics_never_costs_the_bench(m, tmp_path, what):
     setattr(m, what, 1)
     if what == "range_rc":
         m.range = lambda t: "broken"
-    rc, doc, out = go(m, tmp_path, "--profile", "burn", "--metrics")
+    rc, doc, out = go(m, tmp_path, "--profile", m.matrix, "--metrics")
     assert rc == 0 and doc["status"] == "ok" and doc["metrics"]["status"] == "unknown" and not (out / "metrics.csv").exists()
     assert m.log.read_text().count("rm -f -v oldm") == 2
 
@@ -737,7 +747,7 @@ def test_what_dcgm_measured_is_in_the_result_and_the_report(m, tmp_path, capsys)
             "pcie": ["GPU to Host bandwidth:\t\t12.92 GB/s", "Host to GPU bandwidth:\t\t11.77 GB/s", "bidirectional bandwidth:\t18.01 GB/s", "GPU to Host latency:\t\t2.372 us"]}
     rows = [{"name": n, "results": [{"entity_group": "GPU", "entity_id": 0, "status": "Pass", "info": i}], "test_summary": {"status": "Pass"}} for n, i in said.items()]
     m.diag, m.state_text, m.logs = json.dumps({"DCGM Diagnostic": {"test_categories": [{"category": "x", "tests": rows}]}}), "false", burn_log()
-    rc, doc, out = go(m, tmp_path, "--profile", "burn")
+    rc, doc, out = go(m, tmp_path, "--profile", m.matrix)
     assert rc == 0 and doc["steps"][0]["measured"] == [{"gpu": 0, "power_w_average": 290.4, "power_w_max": 299.9, "to_gpu_gb_s": 11.77, "from_gpu_gb_s": 12.92, "both_ways_gb_s": 18.01}]
     page = (out / "report.md").read_text()
     assert "11.77" in page and "Hottest GPU 83 C at 298 W" in page and "From GPU" in strip_ansi(capsys.readouterr().out)
@@ -748,18 +758,18 @@ def test_an_older_driver_gets_the_cuda_12_image_and_another_test_id(m, tmp_path,
     m.driver, m.result["completed"] = "570.195.03", 1000
     rc, doc, out = go(m, tmp_path, "--profile", "smoke")
     used = m.log.read_text()
-    assert rc == 0 and [s["status"] for s in doc["steps"]][1:] == ["ok", "ok"], doc["error"]
+    assert rc == 0 and [s["status"] for s in doc["steps"]][1:] == ["ok"] * 4, doc["error"]
     assert profile.VLLM_CUDA12 in used and profile.VLLM_IMAGE not in used
-    assert {s["image"] for s in doc["steps"][1:]} == {s["image"] for s in doc["profile"]["steps"][1:]} == {profile.VLLM_CUDA12}
+    assert {s["image"] for s in doc["steps"][3:]} == {s["image"] for s in doc["profile"]["steps"][3:]} == {profile.VLLM_CUDA12}
     assert doc["test_id"] == profile.fingerprint(doc["profile"]) != profile.fingerprint(profile.load("smoke"))
-    assert all("NVIDIA_DISABLE_REQUIRE=1" in l for l in used.splitlines() if l.startswith("run -d")) and "so this run uses" in capsys.readouterr().err
+    assert all("NVIDIA_DISABLE_REQUIRE=1" in l for l in used.splitlines() if l.startswith("run -d") and "vllm/" in l) and "so this run uses" in capsys.readouterr().err
 
 
 def test_a_new_driver_keeps_the_image_and_an_image_of_your_own_is_left_alone(m, tmp_path):
     m.result["completed"] = 1000
     assert go(m, tmp_path, "--profile", "smoke")[1]["test_id"] == profile.fingerprint(profile.load("smoke"))
     mine = profile.load("smoke", params=["vllm.image=me/vllm:1", "system.image=me/vllm:1"])
-    assert profile.for_cuda12(mine) == mine and "NVIDIA_DISABLE_REQUIRE" not in bench.serve_script(mine["steps"][2], "docker", 1)
+    assert profile.for_cuda12(mine) == mine and "NVIDIA_DISABLE_REQUIRE" not in bench.serve_script(mine["steps"][-1], "docker", 1)
 
 
 def test_a_driver_too_old_for_cuda_12_stops_before_the_download(m, tmp_path):
@@ -783,7 +793,8 @@ def h100(m, n=1):
     m.burn_ends = ""
     m.switches, m.fm = (4, "active") if n >= 8 else (0, "inactive")
     m.row = "{i}, {name}, {driver}, 81559, 1, Enabled, 0, [N/A], 16, 16, 700.00, 0"
-    m.nvb, m.system = nvb(n), system_log(gpus=n)
+    m.nvb, m.system = nvb(n), system_log(gpus=0)
+    m.stream = "".join(STREAM.replace("@@ gpu 0", f"@@ gpu {i}") for i in range(n))
 
 
 def test_core_runs_every_official_tool_and_says_what_it_compares_with(m, tmp_path, capsys):
@@ -793,14 +804,16 @@ def test_core_runs_every_official_tool_and_says_what_it_compares_with(m, tmp_pat
     rc, doc, out = go(m, tmp_path, *CORE)
     assert rc == 0, doc["error"]
     by = {s["use"]: s for s in doc["steps"]}
-    assert [s["use"] for s in doc["steps"]] == ["security", "cmax", "diag", "nvbandwidth", "nccl", "system", "burn", "vllm", "vllm"]
-    assert by["nccl"]["status"] == "skip" and by["diag"]["level"] == 3 and by["nvbandwidth"]["gpus"][0]["to_gpu_gb_s"] == 27.0
+    assert [s["use"] for s in doc["steps"]] == ["security", "cmax", "diag", "nvbandwidth", "stream", "hpl", "power", "system", "vllm", "vllm"]
+    assert by["stream"]["gpus"][0]["triad_gb_s"] == 3127.1 and by["stream"]["gpus"][0]["against_spec"]["memory_gb_s"]["pct"] == 93
+    assert (by["hpl"]["tflops_per_gpu"], by["hpl"]["version"], by["hpl"]["input"]) == (42.08, "25.4.0", "HPL-1GPU.dat")
+    assert by["hpl"]["against"][0]["pct"] == 100 and by["power"]["minutes"] == 15 and by["diag"]["level"] == 3 and by["nvbandwidth"]["gpus"][0]["to_gpu_gb_s"] == 27.0
     assert doc["compare_id"] == f"1x-h100-80gb-hbm3-700w-ecc-{doc['test_id']}"
     assert by["vllm"]["results"][0]["good_pct"] == 97.5
     line = next(l for l in m.log.read_text().splitlines() if "run --name labagent-aiperf" in l)
     assert "--goodput time_to_first_token:2000 inter_token_latency:100" in line and "--warmup-request-count 2" in line
     md, shown = (out / "report.md").read_text(), capsys.readouterr().out
-    assert "97.5%" in md and "not a ClusterMAX rating" in md and "nvbandwidth" in md and doc["compare_id"] in md and "NVIDIA nvbandwidth" in shown
+    assert "97.5%" in md and "not a ClusterMAX rating" in md and "KempnerInstitute" in md and "NVIDIA HPL" in shown and "nvbandwidth" in md and doc["compare_id"] in md and "NVIDIA nvbandwidth" in shown
     private = out / "clustermax.txt"
     assert private.read_text() == CMAX and private.stat().st_mode & 0o77 == 0
     for public in ("report.md", "result.json"):
@@ -814,6 +827,7 @@ def test_eight_gpus_get_the_nccl_test_and_a_failure_there_stops_the_run(m, tmp_p
     assert rc == 0, doc["error"]
     n = next(s for s in doc["steps"] if s["use"] == "nccl")
     assert (n["best_bus_gb_s"], n["test_version"], n["nccl"], n["gpu_count"]) == (390.5, "2.17.8", "2.29.2", 8)
+    assert "--gpus all nvcr.io/nvidia/hpc-benchmarks:26.11 bash -c" in m.log.read_text() and "mpirun --bind-to none -np 8 ./hpl.sh --no-multinode --dat ./hpl-linux-x86_64/sample-dat/HPL-8GPUs.dat" in m.log.read_text()
     assert "-g 8 -b 1M -e 4G -f 2 -c 1" in m.log.read_text() and "390.5" in (out / "report.md").read_text().replace("391", "390.5")
     assert next(s for s in doc["steps"] if s["use"] == "nvbandwidth")["pairs"][0]["pairs"] == 56
     shutil.rmtree(out)
@@ -847,7 +861,7 @@ def test_an_older_driver_gets_the_cuda_12_nvbandwidth_and_no_nccl(m, tmp_path):
     m.driver, m.logs = "570.124.06", burn_log(gpus=2)
     rc, doc, _ = go(m, tmp_path, *CORE)
     assert rc == 0, doc["error"]
-    assert "plugins/cuda12/nvbandwidth" in m.log.read_text() and "CUDA 13" in next(s for s in doc["steps"] if s["use"] == "nccl")["summary"]
+    assert "plugins/cuda12/nvbandwidth" in m.log.read_text() and all("CUDA 13" in s["summary"] for s in doc["steps"] if s["use"] in ("nccl", "stream", "hpl"))
 
 
 def test_a_clustermax_audit_that_cannot_run_does_not_stop_the_test(m, tmp_path):
@@ -879,7 +893,8 @@ def test_a_website_that_refuses_says_nothing_about_the_machine():
     assert bench.read_system(lines("timed out"))["status"] == "warn"
 
 
-@pytest.mark.parametrize("params, why", [(["nccl.max_bytes=lots"], "512M"), (["cmax.version=1;id"], "PyPI"), (["nvbandwidth.image=-v"], "not usable"),
+@pytest.mark.parametrize("params, why", [(["gpu_count=2", "nccl.max_bytes=lots"], "512M"), (["gpu_count=2", "nccl.tests=[x]"], "all_reduce"), (["hpl.sample=../x"], "input files"), (["hpl.env={a: 1}"], "NAME"),
+                                         (["card=nvidia-b300"], "no card"), (["gpu_count=0"], "1 to 99"), (["power.minutes=0"], "at least 1"), (["cmax.version=1;id"], "PyPI"), (["nvbandwidth.image=-v"], "not usable"),
                                          (["vllm.client=vllm"], "AIPerf"), (["vllm.goodput={ttft_ms: 1}"], "tpot_ms")])
 def test_bad_settings_of_the_official_tools_are_refused(params, why):
     with pytest.raises(profile.ProfileError, match=why):

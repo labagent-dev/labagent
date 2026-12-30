@@ -134,4 +134,4 @@ def test_the_findings_are_private_and_never_in_the_published_files(m, tmp_path, 
 def test_a_security_check_that_cannot_run_does_not_stop_the_others(m, tmp_path):  # noqa: F811
     m.result["completed"], m.lost_on = 1000, "canonical-livepatch"
     rc, doc, out = go(m, tmp_path, "--profile", "smoke")
-    assert rc == 0 and [s["status"] for s in doc["steps"]] == ["unknown", "ok", "ok"] and not (out / "security.md").exists()
+    assert rc == 0 and [s["status"] for s in doc["steps"]] == ["unknown", "ok", "ok", "ok", "ok"] and not (out / "security.md").exists()

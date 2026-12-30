@@ -1,16 +1,22 @@
-# What is this machine, and does everything work? About 10 minutes, most of it the download of the image.
+# What is this machine, and does everything work? 15 to 20 minutes, most of it downloads.
 # 1. Security: versions, open ports, logins, leftovers. Read only. The findings go into a private file, not into the report.
-# 2. Speed of the CPU, RAM, disk, network and each GPU, and the software versions.
-# 3. A tiny model with vLLM: do the driver, Docker and vLLM work together?
+# 2. NVIDIA DCGM level 2 and NVIDIA nvbandwidth: do the GPUs and their links work, and how fast are the links?
+# 3. CPU, RAM, disk and network: sysbench, fio and downloads. NVIDIA has no tool for these on x86.
+# 4. A tiny model: do the driver, Docker and vLLM work together? NVIDIA AIPerf measures it.
 name: smoke
-description: Security check, CPU, RAM, disk, network and GPU speed, then a tiny model with vLLM. About 10 minutes
-needs: {vram_gb: 8, disk_gb: 40}
+description: Security check, NVIDIA DCGM and nvbandwidth, CPU, RAM, disk, network, then a tiny model. 15 to 20 minutes
+needs: {vram_gb: 8, disk_gb: 45}
 steps:
   - use: security
+  - use: diag
+    level: 2
+  - use: nvbandwidth
   - use: system
     image: vllm/vllm-openai:v0.36.0
+    gpu: false              # NVIDIA's tools measure the GPUs
   - use: vllm
     image: vllm/vllm-openai:v0.36.0
+    client: aiperf
     model: Qwen/Qwen3-0.6B
     revision: c1899de289a04d12100db370d81485cdf75e47ca
     args: {max-model-len: 4096}

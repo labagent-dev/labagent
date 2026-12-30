@@ -88,10 +88,11 @@ labagent audit ubuntu@203.0.113.7 --profile smoke      # any profile below. Asks
 
 | Profile | What it tests | Tools | Time |
 |---|---|---|---|
-| `smoke` | CPU, RAM, disk, network and GPU speed, then a tiny model | PyTorch, vLLM | about 10 minutes |
-| `burn` | GPU burn-in: stress test, then matrix math with every result checked, with heat, power and clock over time | NVIDIA DCGM level 4, PyTorch | about an hour |
-| `llm` | LLM inference: four models from 9B to 120B, 1 to 32 users. Tokens per second, time to first token, cost per million tokens | vLLM | depends on the GPU |
-| `core` (from 0.4.8) | The full node validation we publish: health, PCIe and GPU-to-GPU bandwidth, burn-in, LLM inference | ClusterMAX audit, NVIDIA DCGM level 3, nvbandwidth, NCCL, vLLM, AIPerf | 3 to 4 hours on an H100 (estimate) |
+| `smoke` | Quick GPU server health check: security, GPU and PCIe health, CPU, RAM, disk, network, then a tiny model | NVIDIA DCGM level 2, nvbandwidth, AIPerf, sysbench, fio, vLLM | 15 to 20 minutes |
+| `burn` | GPU burn-in: stress test, then every GPU at its rated power, with heat, power and clock over time | NVIDIA DCGM level 4 and its power test | about an hour |
+| `llm` | LLM inference: four models from 9B to 120B, 1 to 32 users depending on the card. Tokens per second, time to first token, cost per million tokens | vLLM, NVIDIA AIPerf | depends on the GPU |
+| `core` (from 0.4.8) | The full validation we publish: health, PCIe and GPU-to-GPU bandwidth, GPU memory, HPL, LLM inference. The load follows the card | ClusterMAX audit, NVIDIA DCGM level 3, nvbandwidth, NCCL, STREAM, HPL, AIPerf, vLLM | 3 to 5 hours on an H100 (estimate) |
+| `b200-burn`, `b200-node` (from 0.4.8) | Acceptance test and benchmark of a full 8x B200 node, with DeepSeek-R1 over all 8 GPUs | the same NVIDIA tools, HPL with NVIDIA's own input file for this node | about 4 hours, and 5 hours or more (estimates) |
 
 Each run writes a `report.md` and a `result.json`. Every result carries a comparison id (card, number of GPUs, power limit, ECC, test), so you only compare like with like. Your own test is a YAML file. [Guide](docs/host-bench.md).
 

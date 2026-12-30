@@ -8,7 +8,8 @@ Write a labagent YAML file for the job below.
 
 1. Read the guide and the closest example in https://github.com/labagent-dev/labagent
    To rent a machine: docs/launch-files.md, examples/ and `labagent instance kinds --json` (every setting).
-   To test a machine: docs/host-bench.md and labagent/host/profiles/ (the built-in tests).
+   To test a machine: docs/host-bench.md, labagent/host/profiles/ (the built-in tests) and labagent/host/cards/ (the settings for each card).
+   Use the official NVIDIA steps where there is one, and {{ }} settings instead of fixed numbers when the test should run on several cards.
 2. Use only settings found there. If something is not supported, say so. Do not invent it.
 3. Ask me for anything missing: which GPU, the most I will pay per hour, for how long, and what counts as a pass.
 4. To rent: always set `hours` and `max_price`, and tell me whether this cloud deletes the machine by itself.

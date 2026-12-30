@@ -1,0 +1,4 @@
+# NVIDIA RTX A6000: slow 64-bit math by design, so HPL gets a small matrix. The DCGM power test is the real load
+match: ["NVIDIA RTX A6000"]
+memory_gb: 51.5
+vars: {hpl_gb: 16}

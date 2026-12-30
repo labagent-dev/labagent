@@ -156,11 +156,11 @@ A profile runs a test. It downloads containers and puts load on the machine, so 
 
 Every setting: labagent host bench --help
 """
-SHOWN = ("smoke", "burn", "llm", "core")
+SHOWN = ("smoke", "burn", "llm", "core", "b200-node", "b200-burn")
 
 
 def audit_help() -> str:
-    return AUDIT.format(profiles="\n".join(f"  {n:7}{profile.load(n)['description']}" for n in SHOWN))
+    return AUDIT.format(profiles="\n".join(f"  {n:11}{profile.load(n)['description']}" for n in SHOWN))
 
 
 def _audit_args(argv: List[str]):
@@ -198,8 +198,10 @@ def run_audit(argv: List[str], ssh=None, **clock) -> int:
             if unused:
                 raise HostError(f"{', '.join(unused).replace('_', '-')} needs a test: add --profile smoke, for example")
         if prof and args.dry_run:
-            print(bench.plan(prof, _metrics(args, prof)))
+            print(_plan(args, prof))
             return 0
+        if prof:
+            _real(args)
         if not args.target:
             from .. import short
             args.target = short.only_machine()
@@ -313,6 +315,25 @@ def _metrics(args, prof: Dict[str, Any]) -> bool:
     return prof["metrics"] if args.metrics is None else args.metrics
 
 
+def _assumed(args) -> Dict[str, Any]:
+    """The machine a dry run is for, in numbers a profile can use."""
+    found: List[Dict[str, Any]] = []
+    profile.load(args.profile, args.model, args.param, seen=found.append)
+    return found[0]
+
+
+def _plan(args, prof: Dict[str, Any]) -> str:
+    gpus = _assumed(args)["gpus"]
+    return (f"# For {len(gpus)} x {gpus[0]['name']}. Another machine: --param card=NAME --param gpu_count=N. Cards: {', '.join(profile.card_names())}\n"
+            + bench.plan(prof, _metrics(args, prof), len(gpus)))
+
+
+def _real(args) -> None:
+    given = [p for p in args.param if p.partition("=")[0] in profile.ASSUME]
+    if given:
+        raise HostError(f"--param {given[0]} is for --dry-run: a real run reads the card from the machine")
+
+
 def _tunnel(runner) -> str:
     """How to see Grafana. It listens on the machine's own address only."""
     words = ["ssh", "-N", "-L", f"127.0.0.1:{metrics.LOCAL_PORT}:127.0.0.1:{metrics.PORTS['grafana']}"]
@@ -346,8 +367,9 @@ def run_bench(args, ssh=None, **clock) -> int:
         prof = profile.load(args.profile, args.model, args.param)
         prof["metrics"] = _metrics(args, prof)
         if args.dry_run:
-            print(bench.plan(prof, prof["metrics"]))
+            print(_plan(args, prof))
             return 0
+        _real(args)
         now = datetime.now(timezone.utc)
         folder = Path(args.output) if args.output else state_dir().parent / "bench-results" / f"{prof['name']}-{now:%Y%m%d-%H%M%S}"
         if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
@@ -372,8 +394,11 @@ def run_bench(args, ssh=None, **clock) -> int:
             raise bench.BenchError("the ssh connection to the machine was lost")
         return rc, out, err
 
+    def fit(facts: Dict[str, Any]) -> Dict[str, Any]:
+        return {**profile.load(args.profile, args.model, args.param, facts), "metrics": prof["metrics"]}
+
     b = bench.Bench(prof, remote, say, price, args.force, os.environ.get("HF_TOKEN", ""), minimums=lambda: security.fetch(state_dir().parent / "minimum-versions.json"), my_keys=_my_keys(args.key),
-                    watch=(lambda: say(_tunnel(runner))) if prof["metrics"] else None, **clock)
+                    watch=(lambda: say(_tunnel(runner))) if prof["metrics"] else None, fit=fit, **clock)
     doc = {"schema": "labagent.host-bench/1", "labagent": __version__, "started_at": now.isoformat(timespec="seconds"), "provider": args.provider,
            "price_usd_hour": price, "test_id": profile.fingerprint(prof), "profile": prof, "reproduce": _again(args), **b.play()}
     doc["compare_id"] = bench.compare_key((doc.get("host") or {}).get("facts") or {}, doc["test_id"])

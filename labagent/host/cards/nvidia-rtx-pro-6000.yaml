@@ -1,0 +1,4 @@
+# NVIDIA RTX PRO 6000 Blackwell: slow 64-bit math by design, so HPL gets a small matrix. The DCGM power test is the real load
+match: ["NVIDIA RTX PRO 6000 Blackwell Server Edition", "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"]
+memory_gb: 102.6
+vars: {hpl_gb: 16}

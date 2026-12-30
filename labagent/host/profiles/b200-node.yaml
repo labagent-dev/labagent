@@ -1,0 +1,65 @@
+# A full B200 node: 8 GPUs, NVSwitch, two CPUs. The run to publish for the node as a whole. It stops at once on any other machine.
+# `core` on the same node measures one card. This one measures what needs all eight: NVSwitch, HPL over the node and a model of 413 GB.
+# 1. ClusterMAX audit and labagent's security check. Read only, the findings stay private.
+# 2. NVIDIA: DCGM level 3, nvbandwidth (all 56 pairs), STREAM on every GPU, five NCCL tests up to 16 GB, HPL with NVIDIA's own HPL-B200-8GPUs.dat.
+# 3. CPU, RAM, disk and network with sysbench, fio and downloads.
+# 4. gpt-oss-120b on ONE GPU: compares with every other machine that ran `core`.
+# 5. DeepSeek-R1-0528, NVIDIA's 4-bit version for Blackwell, over all 8 GPUs. SemiAnalysis InferenceX runs this model on B200 too, with other server
+#    software, so do not put these numbers next to theirs. The server flags are those of vLLM's own recipe. Time limits: MLPerf Inference, DeepSeek-R1
+#    server (2,000 and 80 ms). This is not an MLPerf result.
+# The model needs 413 GB of disk. When Docker's disk is small, put it on the node's NVMe: --param vllm.cache=/mnt/nvme/hf
+# HPL and NCCL are compared with published results of healthy B200 nodes (cards/nvidia-b200.yaml). Under 90% of those is a warning.
+name: b200-node
+description: A full 8x B200 node, to publish. DCGM, nvbandwidth, STREAM, NCCL, HPL, gpt-oss-120b, DeepSeek-R1 over 8 GPUs
+needs: {gpus: 8, card: nvidia-b200, disk_gb: 100}
+metrics: true
+steps:
+  - use: security
+  - use: cmax
+  - use: diag
+    level: 3
+  - use: nvbandwidth
+  - use: stream
+    elements: "{{ stream_elements }}"
+  - use: nccl
+    tests: [all_reduce, all_gather, reduce_scatter, alltoall, sendrecv]
+    max_bytes: 16G
+  - use: hpl
+    sample: "{{ hpl_sample }}"
+    mem_gib: "{{ hpl_gb }}"
+  - use: system
+    image: vllm/vllm-openai:v0.36.0
+    gpu: false
+  - use: vllm
+    image: vllm/vllm-openai:v0.36.0
+    client: aiperf
+    model: openai/gpt-oss-120b
+    revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+    needs: {vram_gb: 79, disk_gb: 72}
+    on_failure: continue
+    gpus: 1
+    args: {max-model-len: 10240}
+    workloads:
+      - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 16, 64]}
+      - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 16, 64]}
+    requests_per_user: 10
+    warmups_per_user: 2
+    goodput: {ttft_ms: 3000, tpot_ms: 80}
+    repeats: 3
+  - use: vllm
+    image: vllm/vllm-openai:v0.36.0
+    client: aiperf
+    model: nvidia/DeepSeek-R1-0528-NVFP4-v2
+    revision: 25a138f28f49022958b9f2d205f9b7de0cdb6e18
+    needs: {vram_gb: 600, disk_gb: 420}
+    on_failure: continue
+    gpus: 8
+    args: {max-model-len: 10240, trust-remote-code: true, enable-expert-parallel: true, kv-cache-dtype: fp8}
+    workloads:
+      - {name: chat, input_tokens: 1024, output_tokens: 1024, concurrency: [1, 32, 128]}
+      - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 32, 128]}
+    requests_per_user: 10
+    warmups_per_user: 2
+    goodput: {ttft_ms: 2000, tpot_ms: 80}
+    repeats: 3
+    start_timeout_min: 240            # the download counts: 413 GB take 55 minutes at 1 Gbit/s
