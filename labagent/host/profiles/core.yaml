@@ -1,41 +1,32 @@
-# The run to publish: one machine, measured with the official tools. The settings follow the card (labagent/host/cards/), so every H100 on every cloud
-# gets the same test. Compare results only when their comparison id is the same.
+# The machine test to publish: every part once, about 90 minutes. The settings follow the card (labagent/host/cards/), so every H100 on every cloud
+# gets the same test. Compare results only when their comparison id is the same. The model comes after it: --profile core,inference
 # 1. SemiAnalysis ClusterMAX audit and labagent's own security check. Read only, the findings stay private.
-# 2. NVIDIA: DCGM level 3, nvbandwidth, NCCL (two GPUs or more), STREAM (GPU memory), HPL (64-bit math over all GPUs), 15 minutes at rated power.
-# 3. CPU, RAM, disk and network with sysbench, fio and downloads, because NVIDIA has no tool for these on x86.
-# 4. Models on ONE GPU, so a machine with 1 GPU and one with 8 compare per card. vLLM serves, NVIDIA AIPerf measures. Which models and how many users:
-#    `models` of the card. The load follows SemiAnalysis InferenceX: 8,192 tokens in and 1,024 out, 10 requests and 2 warm-ups for each user, no
-#    pauses. Theirs vary each length between 80% and 100%, ours are all 100%, and the models differ, so do not put these numbers next to InferenceX's.
-#    `goodput` is the slowest answer that counts as fast enough. The limits are those of MLPerf Inference. This is not an MLPerf result.
+# 2. Short tests on a quiet machine. NVIDIA: DCGM level 2, nvbandwidth, STREAM (GPU memory), NCCL (two GPUs or more), HPL (64-bit math over all GPUs).
+#    CPU, RAM, disk and network with sysbench, fio and downloads, because NVIDIA has no tool for these on x86.
+# 3. The burn-in: NVIDIA DCGM's power test holds every GPU at its rated power for an hour. DCGM levels 3 and 4 stress the same parts for less time or
+#    with more waiting, so they are not repeated here (--profile burn has level 4).
 name: core
-description: The run to publish. ClusterMAX audit, then NVIDIA DCGM, nvbandwidth, NCCL, STREAM, HPL and AIPerf. 3 to 5 hours
-needs: {vram_gb: 8, disk_gb: 90}
+description: The machine test to publish. Audit, DCGM, nvbandwidth, STREAM, NCCL, HPL, then an hour at rated power. 90 minutes
+needs: {vram_gb: 8, disk_gb: 60}
 metrics: true
 steps:
   - use: security
   - use: cmax
   - use: diag
-    level: 3
+    level: 2
   - use: nvbandwidth
-  - use: nccl
-    when: gpu_count >= 2
   - use: stream
     elements: "{{ stream_elements }}"
+  - use: nccl
+    when: gpu_count >= 2
+    tests: [all_reduce, all_gather, alltoall]
+    max_bytes: 16G
   - use: hpl
     sample: "{{ hpl_sample }}"
     mem_gib: "{{ hpl_gb }}"
-  - use: power
-    minutes: 15
+    env: {HPL_CUSOLVER_MP_TESTS: 0}       # no trial runs of HPL's parts before the scored run: on a card with little 64-bit math they take longer than HPL
   - use: system
     image: vllm/vllm-openai:v0.36.0
     gpu: false
-  - use: vllm
-    loop: "{{ models }}"            # each entry adds its model, revision, needs, goodput and workloads
-    image: vllm/vllm-openai:v0.36.0
-    client: aiperf
-    on_failure: continue
-    gpus: 1
-    args: {max-model-len: 10240}
-    requests_per_user: 10
-    warmups_per_user: 2
-    repeats: 3
+  - use: power
+    minutes: 60

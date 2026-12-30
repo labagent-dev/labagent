@@ -3,10 +3,11 @@
 #
 # How the users were chosen: vLLM keeps every open request in GPU memory. What is left after the model decides how many fit, and more users than that
 # only measure the queue. tests/test_host_cards.py does the sum for every group.
-# hpl_gb: matrix for NVIDIA HPL, in GiB, where NVIDIA ships no input file for the card (hpl_sample). stream_elements: length of each of the three arrays of NVIDIA STREAM, 8 bytes each.
+# hpl_gb: matrix for NVIDIA HPL, in GiB, where NVIDIA ships no input file for the card (hpl_sample). HPL takes about 7 GiB on top of it (read on an L4).
+# stream_elements: NVIDIA STREAM 26.11 allocates eight arrays of this length, 8 bytes each, so 64 bytes for each element (read on an L4).
 - up_to_gb: 20
   vars:
-    hpl_gb: 8
+    hpl_gb: 6
     hpl_sample: ""
     stream_elements: 200000000
     llm_users: [1, 4]
@@ -21,9 +22,9 @@
           - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 2]}
 - up_to_gb: 35
   vars:
-    hpl_gb: 16
+    hpl_gb: 12
     hpl_sample: ""
-    stream_elements: 400000000
+    stream_elements: 300000000
     llm_users: [1, 4, 8]
     models:
       - &qwen
@@ -36,9 +37,9 @@
           - {name: document, input_tokens: 8192, output_tokens: 1024, concurrency: [1, 2]}
 - up_to_gb: 60
   vars:
-    hpl_gb: 30
+    hpl_gb: 28
     hpl_sample: ""
-    stream_elements: 1308622848                    # NVIDIA's own default
+    stream_elements: 500000000
     llm_users: [1, 8, 32]
     models:
       - <<: *qwen
@@ -49,7 +50,7 @@
   vars:
     hpl_gb: 64
     hpl_sample: ""
-    stream_elements: 1308622848
+    stream_elements: 1000000000
     llm_users: [1, 8, 32]
     models:
       - <<: *qwen
@@ -68,7 +69,7 @@
   vars:
     hpl_gb: 120
     hpl_sample: ""
-    stream_elements: 1308622848
+    stream_elements: 1000000000
     llm_users: [1, 8, 32]
     models:
       - <<: *qwen

@@ -466,6 +466,12 @@ class ShadeformProvider(Provider):
                 return None
             raise self._fail(e, "read the instance")
 
+    def billing(self, host_id: str) -> Dict[str, Any]:
+        """Shadeform's own running estimate, and when it says the machine became active."""
+        d = self._call("GET", f"/v1/instances/{host_id}/info")
+        usd = float(d.get("cost_estimate") or 0)
+        return {"cloud_active_at": d.get("active_at"), **({"billed_usd": round(usd, 4)} if usd else {})}
+
     def delete(self, host_id: str) -> None:
         try:
             self._call("POST", f"/v1/instances/{host_id}/delete")

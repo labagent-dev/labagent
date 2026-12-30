@@ -347,7 +347,7 @@ def markdown(doc: Dict[str, Any]) -> str:
     if f:
         gpus = f.get("gpus") or []
         rows = [("GPU", f"{len(gpus)} x {gpus[0]['name']}, {round((gpus[0]['memory_mib'] or 0) / 1024)} GB each" if gpus else None), ("Provider", doc.get("provider")),
-                ("Price", f"${doc['price_usd_hour']:.2f} per hour" if doc.get("price_usd_hour") else None), ("CPU and memory", f"{f['cpus']} CPUs, {f['memory_gb']} GB"),
+                ("Price", f"${doc['price_usd_hour']:.2f} per hour" if doc.get("price_usd_hour") else None), *_rent(doc), ("CPU and memory", f"{f['cpus']} CPUs, {f['memory_gb']} GB"),
                 ("NVIDIA driver", f"{f['driver']} ({f['kernel_module'] or 'unknown'} kernel module)"),
                 ("Operating system", f"{f['os'].capitalize()} {f['os_version']}, kernel {f['kernel']}")]
         out += ["## The machine", "", _line(["Part", "Value"]), "|---|---|"] + [_line([k, v]) for k, v in rows if v] + [""]
@@ -390,6 +390,23 @@ def markdown(doc: Dict[str, Any]) -> str:
     else:
         out += ["", f"Made with [labagent](https://labagent.dev) {doc['labagent']}."]
     return "\n".join(out + [""])
+
+
+def _span(seconds: int) -> str:
+    return f"{seconds} s" if seconds < 120 else f"{seconds / 60:.0f} min" if seconds < 7200 else f"{seconds / 3600:.1f} h"
+
+
+def _rent(doc: Dict[str, Any]) -> List[Tuple[str, Any]]:
+    """Where it was rented, how long the launch took, and what this test cost."""
+    r, rows = doc.get("rental") or {}, []
+    if r:
+        rows += [("Rented", ", ".join(str(r[k]) for k in ("instance_type", "region", "os_image") if r.get(k)) + (f", through {r['cloud'].capitalize()}" if r.get("vendor") != r["cloud"] else ""))]
+        rows += [("Disk price", f"${r['disk_usd_hour']:.3f} per hour for {r['disk_gb']} GB")] if r.get("disk_usd_hour") else []
+        t = r.get("launch_seconds") or {}
+        rows += [("Time to launch", f"{_span(t['ssh'])} from the request to the first login (checked every {r.get('poll_seconds')} s)")] if t.get("ssh") is not None else []
+    if doc.get("duration_seconds"):
+        rows += [("Length of the test", _span(doc["duration_seconds"]) + (f", about ${doc['test_usd']:.2f} at the hourly price" if doc.get("test_usd") else ""))]
+    return rows
 
 
 # ---- the terminal ----

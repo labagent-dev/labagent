@@ -1,0 +1,19 @@
+# How fast does the card serve a model? 30 to 40 minutes. Which models and how many users: `models` of the card (labagent/host/cards/).
+# vLLM serves, NVIDIA AIPerf measures. Each load runs three times. Few requests for each user keep it short: read the median, not p95 and p99.
+# `goodput` is the slowest answer that counts as fast enough. The limits are those of MLPerf Inference. This is not an MLPerf result.
+name: inference
+description: LLM inference to publish. The models of the card with vLLM, measured by NVIDIA AIPerf, three runs each. 30 to 40 minutes
+needs: {vram_gb: 15, disk_gb: 45}
+metrics: true
+steps:
+  - use: vllm
+    loop: "{{ models }}"            # each entry adds its model, revision, needs, goodput and workloads
+    image: vllm/vllm-openai:v0.36.0
+    client: aiperf
+    on_failure: continue
+    gpus: 1
+    args: {max-model-len: 10240}
+    requests_per_user: 1
+    min_requests: 2
+    warmups_per_user: 1
+    repeats: 3

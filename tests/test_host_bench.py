@@ -125,7 +125,7 @@ case "$*" in
   *plugins/cuda*/nvbandwidth*) cat "$BODIES/nvb.json";;
   *stream-gpu-test.sh*) cat "$BODIES/stream.txt";;
   *hpl.sh*) cat "$BODIES/hpl.txt";;
-  *all_reduce_perf*) cat "$BODIES/nccl.txt"; exit {self.nccl_rc};;
+  *_perf*) cat "$BODIES/nccl.txt"; exit {self.nccl_rc};;
   "run -d"*{self.broken}*) echo 'no such model' >&2; exit 1;;
   *"rm -f labagent-bench") rm -f "$BODIES/is_diag" "$BODIES/is_system" "$BODIES/is_burn";;
   *"cat /tmp/diag.rc") echo {self.diag_rc};;
@@ -785,7 +785,7 @@ def test_every_built_in_profile_uses_the_image_that_has_a_cuda_12_twin():
 
 # ---- the official tools: nvbandwidth, NCCL tests, ClusterMAX, and the profile to publish ----
 
-CORE = ("--profile", "core", "--param", "vllm.concurrency=1", "--param", "vllm.repeats=1", "--param", "vllm.requests_per_user=1", "--no-metrics")
+CORE = ("--profile", "core,inference", "--param", "vllm.concurrency=1", "--param", "vllm.repeats=1", "--param", "vllm.requests_per_user=1", "--no-metrics")
 
 
 def h100(m, n=1):
@@ -804,14 +804,14 @@ def test_core_runs_every_official_tool_and_says_what_it_compares_with(m, tmp_pat
     rc, doc, out = go(m, tmp_path, *CORE)
     assert rc == 0, doc["error"]
     by = {s["use"]: s for s in doc["steps"]}
-    assert [s["use"] for s in doc["steps"]] == ["security", "cmax", "diag", "nvbandwidth", "stream", "hpl", "power", "system", "vllm", "vllm"]
+    assert [s["use"] for s in doc["steps"]] == ["security", "cmax", "diag", "nvbandwidth", "stream", "hpl", "system", "power", "vllm", "vllm"]
     assert by["stream"]["gpus"][0]["triad_gb_s"] == 3127.1 and by["stream"]["gpus"][0]["against_spec"]["memory_gb_s"]["pct"] == 93
     assert (by["hpl"]["tflops_per_gpu"], by["hpl"]["version"], by["hpl"]["input"]) == (42.08, "25.4.0", "HPL-1GPU.dat")
-    assert by["hpl"]["against"][0]["pct"] == 100 and by["power"]["minutes"] == 15 and by["diag"]["level"] == 3 and by["nvbandwidth"]["gpus"][0]["to_gpu_gb_s"] == 27.0
+    assert by["hpl"]["against"][0]["pct"] == 100 and by["power"]["minutes"] == 60 and by["diag"]["level"] == 2 and by["nvbandwidth"]["gpus"][0]["to_gpu_gb_s"] == 27.0
     assert doc["compare_id"] == f"1x-h100-80gb-hbm3-700w-ecc-{doc['test_id']}"
     assert by["vllm"]["results"][0]["good_pct"] == 97.5
     line = next(l for l in m.log.read_text().splitlines() if "run --name labagent-aiperf" in l)
-    assert "--goodput time_to_first_token:2000 inter_token_latency:100" in line and "--warmup-request-count 2" in line
+    assert "--goodput time_to_first_token:2000 inter_token_latency:100" in line and "--warmup-request-count 1" in line
     md, shown = (out / "report.md").read_text(), capsys.readouterr().out
     assert "97.5%" in md and "not a ClusterMAX rating" in md and "KempnerInstitute" in md and "NVIDIA HPL" in shown and "nvbandwidth" in md and doc["compare_id"] in md and "NVIDIA nvbandwidth" in shown
     private = out / "clustermax.txt"
@@ -828,12 +828,12 @@ def test_eight_gpus_get_the_nccl_test_and_a_failure_there_stops_the_run(m, tmp_p
     n = next(s for s in doc["steps"] if s["use"] == "nccl")
     assert (n["best_bus_gb_s"], n["test_version"], n["nccl"], n["gpu_count"]) == (390.5, "2.17.8", "2.29.2", 8)
     assert "--gpus all nvcr.io/nvidia/hpc-benchmarks:26.11 bash -c" in m.log.read_text() and "mpirun --bind-to none -np 8 ./hpl.sh --no-multinode --dat ./hpl-linux-x86_64/sample-dat/HPL-8GPUs.dat" in m.log.read_text()
-    assert "-g 8 -b 1M -e 4G -f 2 -c 1" in m.log.read_text() and "390.5" in (out / "report.md").read_text().replace("391", "390.5")
+    assert "-g 8 -b 1M -e 16G -f 2 -c 1" in m.log.read_text() and "390.5" in (out / "report.md").read_text().replace("391", "390.5")
     assert next(s for s in doc["steps"] if s["use"] == "nvbandwidth")["pairs"][0]["pairs"] == 56
     shutil.rmtree(out)
     m.nccl = NCCL.replace("390.50       0", "390.50       3")
     rc, doc, _ = go(m, tmp_path, *CORE)
-    assert rc == 1 and "3 wrong values" in doc["error"]
+    assert rc == 1 and "9 wrong values" in doc["error"]              # three in each of the three tests
 
 
 @pytest.mark.parametrize("rc, out, status", [(0, NCCL, "ok"), (1, NCCL, "fail"), (0, "no lines", "fail")])
@@ -898,7 +898,7 @@ def test_a_website_that_refuses_says_nothing_about_the_machine():
                                          (["vllm.client=vllm"], "AIPerf"), (["vllm.goodput={ttft_ms: 1}"], "tpot_ms")])
 def test_bad_settings_of_the_official_tools_are_refused(params, why):
     with pytest.raises(profile.ProfileError, match=why):
-        profile.load("core", params=params)
+        profile.load("core,inference", params=params)
 
 
 def test_persistence_mode_that_is_off_is_a_warning_and_a_real_failure_stays_one():
@@ -916,3 +916,19 @@ def test_persistence_mode_that_is_off_is_a_warning_and_a_real_failure_stays_one(
 def test_nvbandwidth_that_dcgm_leaves_out_by_default_is_not_blamed_on_the_gpu():
     got = bench.read_diag(0, dcgm(memory="Pass", nvbandwidth="Skip", pulse_test="Skip"))
     assert got["tests"]["nvbandwidth"] == "off" and got["summary"].endswith("Not run on this GPU: pulse_test")
+
+
+def test_what_is_done_is_saved_after_every_step(m, tmp_path, monkeypatch):
+    """A connection that is lost, or a computer that is closed, must not cost the steps before it."""
+    h100(m)
+    seen = []
+    real = bench.Bench._hpl
+
+    def closed(self, step, out, i):
+        folder = tmp_path / "out"
+        seen.append((json.loads((folder / "unfinished.json").read_text()), (folder / "raw" / "4-stream.txt").read_text()))
+        real(self, step, out, i)
+    monkeypatch.setattr(bench.Bench, "_hpl", closed)
+    rc, _, out = go(m, tmp_path, *CORE)
+    assert rc == 0 and [s["use"] for s in seen[0][0]["steps"]] == ["security", "cmax", "diag", "nvbandwidth", "stream"] and "Triad" in seen[0][1]
+    assert not (out / "unfinished.json").exists()

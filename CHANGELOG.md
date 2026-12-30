@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Results say how long the launch took (request to first login), how long each step took, and what the test cost. `labagent delete` records the length and cost of the whole rental in `~/.labagent/rentals/`.
+- `scripts/bench_db.py` turns every result and rental into one SQLite database with a ranking per metric, between runs with the same comparison id only.
+- JarvisLabs machines get a 200 GB disk instead of 100 GB (about $0.03 per hour): the full benchmark did not fit.
+- Fixed: `--metrics` did not start on machines with NVIDIA Container Toolkit 1.16.
+- Fixed, found on the first real L4: STREAM and HPL ran out of GPU memory. STREAM allocates eight arrays, not three, and HPL takes about 7 GiB on top of its matrix. The sizes for every card are corrected.
+- Fixed: HPL was rounded to one decimal, too coarse to compare two small cards.
+- `core` runs every part once and takes about 90 minutes instead of 3 to 5 hours. The models moved to the new profile `inference`: `--profile core,inference` gives one report.
+- The result so far is saved after every step, so a lost connection does not cost the steps before it.
 - The built-in profiles test the GPUs with NVIDIA's own tools only. New steps: `power` (DCGM's power test, for as long as you like), `stream` and `hpl` (NVIDIA HPC Benchmarks),
   and `nccl` now runs five tests. `smoke` runs DCGM level 2 and nvbandwidth, `burn` and `burn-long` run DCGM only, and AIPerf measures every model.
   labagent's own PyTorch tests stay as steps for your own profiles. **All test ids changed: do not compare with results of older versions.**
@@ -10,7 +18,7 @@
 - New profiles for a full 8x B200 node: `b200-burn` (acceptance test) and `b200-node` (the run to publish, with NVIDIA's own HPL input for this node and DeepSeek-R1 over all 8 GPUs). They refuse any other machine.
 - HPL, STREAM and NCCL results are put next to published results of the same card, with the source. Under 90% of a healthy machine is a warning.
 - A report that used a step nobody has verified on real hardware yet is a draft and says which step.
-- New profile `core`, the run to publish: SemiAnalysis's ClusterMAX audit, NVIDIA DCGM level 3, NVIDIA nvbandwidth, NVIDIA's NCCL test, the burn-in, and two models measured by NVIDIA AIPerf.
+- New profile `core`, the machine test to publish: SemiAnalysis's ClusterMAX audit and NVIDIA's DCGM, nvbandwidth, STREAM, NCCL and HPL.
   New steps for your own profile: `nvbandwidth`, `nccl`, `cmax`. New in `vllm`: `goodput` (share of requests within a time limit) and `warmups_per_user`.
 - Every result has a comparison id: the exact card, number of GPUs, power limit, ECC and test. Only results with the same one compare.
 - New corrected memory errors and PCIe replays during a test are a warning.

@@ -415,14 +415,14 @@ def read_hpl(rc: int, out: str, repeats: int) -> Dict[str, Any]:
         checked = re.findall(r"^\|\|Ax-b\|\|\S*=\s*\S+\s+\.+ (PASSED|FAILED)", text, re.M)
         bad += "FAILED" in checked
         if m and checked == ["PASSED"]:
-            runs.append({"n": int(m[1]), "nb": int(m[2]), "p": int(m[3]), "q": int(m[4]), "seconds": float(m[5]), "tflops": round(float(m[6]) / 1000, 1), "tflops_per_gpu": round(float(m[7]) / 1000, 2)})
+            runs.append({"n": int(m[1]), "nb": int(m[2]), "p": int(m[3]), "q": int(m[4]), "seconds": float(m[5]), "tflops": round(float(m[6]) / 1000, 4), "tflops_per_gpu": round(float(m[7]) / 1000, 4)})
     v = re.search(r"HPL-NVIDIA\s+(\d\S*)|NVIDIA HPL\s+v?(\d\S*)", out)
     doc: Dict[str, Any] = {"runs": runs, "version": next((x for x in v.groups() if x), "") if v else ""}
     if rc != 0 or bad or len(runs) != repeats:
         return {**doc, "status": "fail", "summary": "HPL computed a wrong answer (its residual check failed)" if bad else f"HPL finished {len(runs)} of {repeats} runs (exit code {rc})"}
     speed = [x["tflops"] for x in runs]
     mid = statistics.median(speed)
-    doc.update(tflops=round(mid, 1), tflops_per_gpu=round(statistics.median(x["tflops_per_gpu"] for x in runs), 2), spread_pct=round((max(speed) - min(speed)) / (mid or 1) * 100, 1))
+    doc.update(tflops=round(mid, 4), tflops_per_gpu=round(statistics.median(x["tflops_per_gpu"] for x in runs), 4), spread_pct=round((max(speed) - min(speed)) / (mid or 1) * 100, 1))
     loose = doc["spread_pct"] > SPREAD_PCT
     return {**doc, "status": "warn" if loose else "ok", "summary": f"{doc['tflops']:,} TFLOPS in 64-bit, {doc['tflops_per_gpu']} for each GPU, answer checked" + (f". The runs differ by {doc['spread_pct']}%" if loose else "")}
 
@@ -647,7 +647,8 @@ class Bench:
     def __init__(self, profile: Dict[str, Any], run: Callable[[str, int], Tuple[int, str, str]], log: Callable[[str], None], price: Optional[float] = None,
                  force: bool = False, token: str = "", sleep=time.sleep, clock=time.monotonic,
                  minimums: Callable[[], Optional[Dict[str, Any]]] = lambda: None, my_keys: Tuple[str, ...] = (), watch: Optional[Callable[[], None]] = None,
-                 fit: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None):
+                 fit: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None, save: Optional[Callable[[Dict[str, Any]], None]] = None):
+        self.save = save                                        # called with the result so far after every step
         self.watch, self.recording, self.times = watch, None, []      # type: ignore[assignment]  # watch: called when Grafana is up. None: no metrics
         self.minimums, self.my_keys, self.fit = minimums, my_keys, fit      # fit: the profile again, now for the machine that was found
         self.private: Dict[str, str] = {}                       # file name -> text, for the owner only
@@ -695,6 +696,7 @@ class Bench:
                 doc["steps"].append(out)
                 goes_on = step.get("on_failure") == "continue"
                 self.times.append((step["use"], self.clock()))
+                begin = self.clock()
                 try:
                     getattr(self, "_" + step["use"])(step, out, i)
                 except DoesNotFit as e:
@@ -707,6 +709,10 @@ class Bench:
                     out["summary"] = str(e).splitlines()[0].rstrip(":")
                     self.raw[f"{i}-{step['use']}-error.txt"] = str(e) + "\n"
                     self.log(f"  failed: {e}\n  going on with the next step")
+                finally:
+                    out["seconds"] = round(self.clock() - begin)        # with the downloads, which `pull_seconds` shows apart
+                    if self.save:
+                        self.save(doc)                                  # a lost connection or a closed laptop must not cost what is done
                 if goes_on:
                     continue
                 if out["status"] == "fail" and not self.force:
@@ -1007,7 +1013,10 @@ class Bench:
             raise BenchError(f"{free:.0f} GB free where Docker keeps its files, and this profile needs {need} GB. Set vllm.cache to a folder on a bigger disk "
                              "for the model, or move Docker's data folder")
         self.log(f"{use}: get the image {step['image']}" + (" (already there)" if got.get("cached") == "yes" else f" (about {SIZES.get(use, 10)} GB)"))
+        begin = self.clock()
         digests = self._must(pull_script(step, d), "pulling the image", 5400).split()
+        if got.get("cached") != "yes":
+            out["pull_seconds"] = round(self.clock() - begin)
         out["image_digest"] = digests[0].split("@")[-1] if digests else ""
 
     def _clean(self, use: str) -> None:
