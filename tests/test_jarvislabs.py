@@ -133,6 +133,17 @@ def test_ssh_keys_list_and_add_once():
         p.add_ssh_key("x", "nonsense")
 
 
+def test_a_big_model_gets_a_big_disk_and_its_price():
+    fake = FakeJarvis()
+    p = prov(fake)
+    info = p.validate(HostSpec(name="a", instance_type="H100", disk_gb=1000))
+    assert (info["disk_gb"], info["disk_usd_hour"]) == (1000, 0.14)
+    p.create(HostSpec(name="a", instance_type="H100", disk_gb=1000))
+    assert next(c for c in fake.calls if c[2] == "templates/vm/create")[4]["hdd"] == 1000
+    with pytest.raises(ComputeError, match="100 or more"):
+        p.validate(HostSpec(name="a", instance_type="H100", disk_gb=50))
+
+
 def test_create_wait_find_delete():
     fake = FakeJarvis(appear_after=1)                       # the new VM is not listed on the first read
     p = prov(fake)

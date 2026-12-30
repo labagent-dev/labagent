@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `report.md` says what each test found and what counts as good, instead of "ok" and "pass". Where nobody publishes a limit, it says that too.
+- New step `agentx`: SemiAnalysis's AgentX, recorded sessions of coding agents, against one model on the whole machine. A new server for every number of users, vLLM's router in front of data-parallel servers, an accuracy check with
+  lm-evaluation-harness, and what the node costs and could earn. Runs are unofficial. New steps `fetch` and `fetched` download large models in the background while other tests run.
+- `--metrics` comes with the dashboards of NVIDIA, vLLM (three) and Node Exporter Full, and records 21 readings per GPU instead of 6: also tensor cores, memory and PCIe traffic, NVLink, slowdowns, memory errors and energy.
+  `metrics.csv` has a column for each. While a model runs, Prometheus also reads the vLLM server.
+- JarvisLabs: `disk_gb` in a launch file sets the size of the disk (200 GB if you leave it out).
 - Results say how long the launch took (request to first login), how long each step took, and what the test cost. `labagent delete` records the length and cost of the whole rental in `~/.labagent/rentals/`.
 - `scripts/bench_db.py` turns every result and rental into one SQLite database with a ranking per metric, between runs with the same comparison id only.
 - JarvisLabs machines get a 200 GB disk instead of 100 GB (about $0.03 per hour): the full benchmark did not fit.
@@ -15,7 +21,7 @@
   labagent's own PyTorch tests stay as steps for your own profiles. **All test ids changed: do not compare with results of older versions.**
 - Settings follow the card. `labagent/host/cards/` holds models, users and matrix sizes per amount of GPU memory and per card, and profiles use them with Ansible's words: `vars`, `when`, `loop`, `{{ name }}`.
   Only the card and the number of GPUs decide the load, so the same card gets the same test on every cloud. `--param card=nvidia-b200 --param gpu_count=8 --dry-run` shows the commands for a machine you do not have.
-- New profiles for a full 8x B200 node: `b200-burn` (acceptance test) and `b200-node` (the run to publish, with NVIDIA's own HPL input for this node and DeepSeek-R1 over all 8 GPUs). They refuse any other machine.
+- New profile `b200-node` for a full 8x B200 node: NVIDIA's tests with its own HPL input for this node, a 15 minute burn-in, then AgentX with DeepSeek-V4.1-Flash over all 8 GPUs. It refuses any other machine.
 - HPL, STREAM and NCCL results are put next to published results of the same card, with the source. Under 90% of a healthy machine is a warning.
 - A report that used a step nobody has verified on real hardware yet is a draft and says which step.
 - New profile `core`, the machine test to publish: SemiAnalysis's ClusterMAX audit and NVIDIA's DCGM, nvbandwidth, STREAM, NCCL and HPL.

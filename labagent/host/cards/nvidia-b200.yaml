@@ -11,3 +11,7 @@ references:                    # MIT's Office of Research Computing: HPL with HP
     gpus: 8
     source: https://github.com/mit-orcd/orcd-benchmarks
     values: {hpl_tflops_per_gpu: 34.4, nccl_all_reduce_gb_s: 839.4, nccl_all_gather_gb_s: 681.6, nccl_alltoall_gb_s: 658.1}
+  - name: "NVIDIA B200"          # SemiAnalysis InferenceX, run of 2026-12-17: AgentX for an hour, vLLM, the settings of profiles/b200-node.yaml
+    gpus: 8
+    source: https://inferencex.semianalysis.com
+    values: {agentx_deepseek_v4_1_flash_224_users_output_tok_s_per_gpu: 1280.9, agentx_deepseek_v4_1_flash_384_users_output_tok_s_per_gpu: 2108.0, agentx_deepseek_v4_1_flash_512_users_output_tok_s_per_gpu: 2710.6, agentx_deepseek_v4_1_flash_576_users_output_tok_s_per_gpu: 2926.9}

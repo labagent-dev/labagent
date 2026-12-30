@@ -44,7 +44,7 @@ def add_parsers(sub) -> None:
     b.add_argument("--provider", metavar="NAME", help="Who runs the machine, for the report")
     b.add_argument("--price", type=float, metavar="USD", help="Dollars per hour, for the cost per million tokens (default: what the instance costs)")
     b.add_argument("--force", action="store_true", help="Go on when the machine check or a step fails")
-    b.add_argument("--metrics", action=argparse.BooleanOptionalAction, help="Also record temperature, power, clock and memory with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg. Without the flag the profile decides: burn does")
+    b.add_argument("--metrics", action=argparse.BooleanOptionalAction, help="Also record the GPUs, the machine and vLLM with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg. Without the flag the profile decides: burn does")
     b.add_argument("--dry-run", action="store_true", help="Print every command and stop. Logs in nowhere")
     b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ~/.labagent/bench-results/PROFILE-TIME)")
     b.add_argument("--json", action="store_true", help="Print the result as JSON instead of the table")
@@ -156,7 +156,7 @@ A profile runs a test. It downloads containers and puts load on the machine, so 
 
 Every setting: labagent host bench --help
 """
-SHOWN = ("smoke", "burn", "llm", "core", "inference", "b200-node", "b200-burn")
+SHOWN = ("smoke", "burn", "llm", "core", "inference", "b200-node")
 
 
 def audit_help() -> str:

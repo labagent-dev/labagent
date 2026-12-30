@@ -152,6 +152,7 @@ class GpuNotebooks(Kind):
         Param("hours", 4, "shadeform and gcp delete the VM after this many hours (1 to 72), whatever happens to this tool; aws shuts it down from inside "
                           "the VM, which terminates it. lambda, nebius and azure have no such setting: there it only sets the planned end shown in the report, "
                           "and you must run delete"),
+        Param("disk_gb", 0, "jarvislabs only, which rents the disk apart ($0.00014 for a GB and hour): size of the VM's disk. 0 = 200. A large model needs more, e.g. 1000"),
         Param("mode", "mig", "mig: split each GPU into hardware-isolated MIG slices, one JupyterLab per slice (H100, H200, A100). "
                              "whole: no split, ONE JupyterLab that sees every GPU of the VM. "
                              "shared: several labs share the whole GPU with no isolation, for GPUs without MIG such as the RTX 5090 (needs labs). Only with app=jupyter"),
@@ -192,10 +193,16 @@ class GpuNotebooks(Kind):
             raise StepError("hours must be a whole number from 1 to 72")
         if not 1 <= hours <= 72:
             raise StepError("hours must be between 1 and 72")
+        try:
+            disk = int(p.get("disk_gb") or 0)
+        except (TypeError, ValueError):
+            raise StepError("disk_gb must be a whole number of GB")
+        if disk and self._cloud(ctx) != "jarvislabs":
+            raise StepError("disk_gb works on jarvislabs only: on the other clouds the disk comes with the machine")
         st = ctx.state                                  # a machine picked by `location` is remembered, so a rerun asks for the same one
         return HostSpec(name=host_name(ctx.name), instance_type=str(p["instance_type"]), vendor=p["vendor"] or st.get("vendor"),
                         region=p["region"] or st.get("region"), os_image=p["os"] or st.get("os"), ssh_key_id=p["ssh_key_id"] or st.get("ssh_key_id"), hours=hours,
-                        tags=["labagent", host_tag(ctx.name)], ssh_public_key=st.get("ssh_public_key"))
+                        tags=["labagent", host_tag(ctx.name)], ssh_public_key=st.get("ssh_public_key"), disk_gb=disk)
 
     @staticmethod
     def _jupyter(ctx: Context) -> bool:

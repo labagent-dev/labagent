@@ -37,7 +37,7 @@ REGIONS = {"IN1": ("india-chennai-01", "https://backendc.jarvislabs.net"),
 DEFAULT_REGION = "IN2"
 VENDOR = "jarvislabs"
 REGION_NAME = "IN, India"                   # the country first, so area_of() files it under asia-pacific
-VM_DISK_GB = 200                            # the SDK refuses less than 100, and 100 leaves 86 free: too little for the images and models of a full benchmark
+VM_DISK_GB = 200                            # unless the launch file says disk_gb. The SDK refuses less than 100, and 100 leaves 86 free: too little for the images and models of a full benchmark
 DISK_USD_GB_HOUR = 0.00014                  # on top of the GPU price (jarvislabs.ai/pricing, read 2026-12-30)
 NAME_MAX = 40                               # JarvisLabs: 1 to 40 letters, digits, spaces, - and _
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
@@ -265,9 +265,12 @@ class JarvislabsProvider(Provider):
                                f". Available VMs: {menu}. See all: labagent offers --cloud jarvislabs --kind vm")
         if not self.ssh_keys():
             raise ComputeError("a JarvisLabs VM needs an SSH key in the account: run labagent ssh-key add --cloud jarvislabs --name labagent")
+        disk = spec.disk_gb or VM_DISK_GB
+        if disk < 100:
+            raise ComputeError("disk_gb is 100 or more on jarvislabs")
         best = offers[0]
         return {"hourly_cents": round(best.hourly_usd * 100), "os_options": [], "gpu_type": best.gpu_type, "instance_type": best.instance_type, "region": best.region,
-                "disk_gb": VM_DISK_GB, "disk_usd_hour": round(VM_DISK_GB * DISK_USD_GB_HOUR, 4)}
+                "disk_gb": disk, "disk_usd_hour": round(disk * DISK_USD_GB_HOUR, 4)}
 
     def find(self, name: str, tag: str) -> Optional[Host]:
         """JarvisLabs has no tags: the exact name labagent gave the VM (labagent-<instance>) is the match. `tag` is not stored there."""
@@ -283,7 +286,7 @@ class JarvislabsProvider(Provider):
         gpu = re.sub(r"(?i)x\d+$", "", info["instance_type"])
         count = int(re.search(r"(?i)x(\d+)$", info["instance_type"]).group(1)) if re.search(r"(?i)x\d+$", info["instance_type"]) else 1
         region = info["region"]
-        body = {"gpu_type": gpu, "num_gpus": count, "hdd": VM_DISK_GB, "region": REGIONS[region][0], "name": self._name(spec.name), "is_spot": False,
+        body = {"gpu_type": gpu, "num_gpus": count, "hdd": info["disk_gb"], "region": REGIONS[region][0], "name": self._name(spec.name), "is_spot": False,
                 "duration": "hour", "disk_type": "ssd", "http_ports": ",".join(str(int(p)) for p in spec.ports), "script_id": None, "script_args": "",
                 "fs_id": None, "arguments": ""}
         try:
