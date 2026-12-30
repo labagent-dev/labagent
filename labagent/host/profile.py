@@ -15,17 +15,23 @@ DCGM = "nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubuntu24.04"      # NVIDIA's imag
 AIPERF = "nvcr.io/nvidia/ai-dynamo/aiperf:0.15.0"               # NVIDIA's load generator, 0.5 GB
 # The vLLM image of the built-in profiles, and the newest one vLLM publishes for CUDA 12: older drivers (R525 to R575) get that one instead.
 VLLM_IMAGE, VLLM_CUDA12 = "vllm/vllm-openai:v0.36.0", "vllm/vllm-openai:v0.32.0-cu129"
+PYTORCH = "nvcr.io/nvidia/pytorch:26.01-py3"                   # NVIDIA's image that has its NCCL tests built in, for CUDA 13
+CMAX = "0.3.0"                                                 # SemiAnalysis's ClusterMAX audit, from PyPI
 CLIENTS = {"vllm": ("vllm",), "aiperf": ("aiperf",), "both": ("vllm", "aiperf")}     # who sends the requests and takes the time
-VLLM = {"client": "vllm", "aiperf_image": AIPERF, "gpus": "all", "args": {}, "revision": "", "repeats": 3, "requests_per_user": 8, "min_requests": 10, "warmups": 4, "seed": 0,
-        "start_timeout_min": 60, "cache": "labagent-hf", "needs": {}, "on_failure": "stop", "workloads": [{"name": "chat", "input_tokens": 1024, "output_tokens": 256}], "concurrency": [1, 8, 32]}
+VLLM = {"client": "vllm", "aiperf_image": AIPERF, "gpus": "all", "args": {}, "revision": "", "repeats": 3, "requests_per_user": 8, "min_requests": 10, "warmups": 4, "warmups_per_user": 0, "goodput": {}, "seed": 0,
+        "start_timeout_min": 60, "cache": "labagent-hf", "needs": {}, "cost": True, "on_failure": "stop", "workloads": [{"name": "chat", "input_tokens": 1024, "output_tokens": 256}], "concurrency": [1, 8, 32]}
 DEFAULTS: Dict[str, Dict[str, Any]] = {"diag": {"level": 2, "image": DCGM, "timeout_min": 240}, "vllm": VLLM, "shell": {"timeout_min": 30},
-                                       "security": {}, "system": {"seconds": 10, "disk_gb": 4, "network": True, "cache": "labagent-hf"}, "burn": {"minutes": 15, "memory": 0.85}}
-REQUIRED = {"diag": (), "vllm": ("image", "model"), "shell": ("name", "run"), "burn": ("image",), "system": ("image",), "security": ()}
+                                       "security": {}, "system": {"seconds": 10, "disk_gb": 4, "network": True, "cache": "labagent-hf"}, "burn": {"minutes": 15, "memory": 0.85},
+                                       "nvbandwidth": {"image": DCGM}, "nccl": {"image": PYTORCH, "max_bytes": "4G"}, "cmax": {"version": CMAX}}
+REQUIRED = {"diag": (), "vllm": ("image", "model"), "shell": ("name", "run"), "burn": ("image",), "system": ("image",), "security": (), "nvbandwidth": (), "nccl": (), "cmax": ()}
 # Flags the bench sets itself, or that would put a secret on a command line and in the published result.
 OWN_FLAGS = ("model", "revision", "tensor-parallel-size", "host", "port", "seed", "served-model-name", "api-key", "hf-token",
              "enable-prefix-caching", "no-enable-prefix-caching")
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]*")             # an image, a model id or a revision: never looks like an option
+
+
+SYSTEM_VERSION = 2      # raise it when system_test.py measures something in another way: old and new results then get different test ids
 
 
 class ProfileError(ValueError):
@@ -60,7 +66,8 @@ def _join(names_: List[str]) -> Dict[str, Any]:
     """Several profiles as one run with one report: smoke,burn,llm."""
     docs = [check(_read(n)) for n in names_]
     needs = {k: max(d["needs"][k] for d in docs if k in d["needs"]) for k in ("vram_gb", "disk_gb") if any(k in d["needs"] for d in docs)}
-    return {"name": "-".join(d["name"] for d in docs), "description": ". Then: ".join(d["description"] for d in docs), "needs": needs, "steps": [s for d in docs for s in d["steps"]]}
+    return {"name": "-".join(d["name"] for d in docs), "description": ". Then: ".join(d["description"] for d in docs), "needs": needs,
+            "metrics": any(d["metrics"] for d in docs), "steps": [s for d in docs for s in d["steps"]]}
 
 
 def load(name: str, model: Optional[str] = None, params: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -101,12 +108,14 @@ def _count(step: str, key: str, v: Any, least: int = 1) -> None:
 
 
 def check(doc: Dict[str, Any]) -> Dict[str, Any]:
-    unknown = set(doc) - {"name", "description", "needs", "steps"}
+    unknown = set(doc) - {"name", "description", "needs", "metrics", "steps"}
     if unknown:
         raise ProfileError(f"unknown setting in the profile: {', '.join(sorted(map(str, unknown)))}")
     if not _NAME.fullmatch(str(doc.get("name", ""))):
         raise ProfileError("the profile needs a `name` of lower-case letters, digits, dots and dashes")
     needs = _needs(doc.get("needs"))
+    if not isinstance(doc.get("metrics", False), bool):
+        raise ProfileError("`metrics` is true or false")
     steps = []
     for raw in doc["steps"]:
         use = raw.get("use")
@@ -119,11 +128,11 @@ def check(doc: Dict[str, Any]) -> Dict[str, Any]:
             if not isinstance(raw.get(k), str) or not raw[k].strip():
                 raise ProfileError(f"the {use} step needs `{k}`")
         s = {**copy.deepcopy(DEFAULTS[use]), **raw}
-        {"diag": _diag, "vllm": _vllm, "shell": _shell, "burn": _burn, "system": _system, "security": lambda s: None}[use](s)
+        {"diag": _diag, "vllm": _vllm, "shell": _shell, "burn": _burn, "system": _system, "security": lambda s: None, "nvbandwidth": _tool, "nccl": _tool, "cmax": _tool}[use](s)
         steps.append(s)
     if not steps:
         raise ProfileError("the profile has no steps")
-    return {"name": doc["name"], "description": str(doc.get("description") or ""), "needs": needs, "steps": steps}
+    return {"name": doc["name"], "description": str(doc.get("description") or ""), "needs": needs, "metrics": doc.get("metrics", False), "steps": steps}
 
 
 def _needs(needs: Any) -> Dict[str, int]:
@@ -154,6 +163,16 @@ def _diag(s) -> None:
         raise ProfileError(f"diag.image is not usable: {s['image']!r}")
 
 
+def _tool(s) -> None:
+    """The steps that run one official program: its image or version, and nccl's largest message."""
+    if "image" in s and not (isinstance(s["image"], str) and _REF.fullmatch(s["image"])):
+        raise ProfileError(f"{s['use']}.image is not usable: {s['image']!r}")
+    if s["use"] == "nccl" and not re.fullmatch(r"[1-9][0-9]*[KMG]", str(s["max_bytes"])):
+        raise ProfileError("nccl.max_bytes is a size such as 512M or 4G")
+    if s["use"] == "cmax" and not re.fullmatch(r"[0-9]+(\.[0-9]+)+", str(s["version"])):
+        raise ProfileError("cmax.version is a version of clustermax on PyPI, in quotes: \"0.3.0\"")
+
+
 def _shell(s) -> None:
     if not _NAME.fullmatch(s["name"]):
         raise ProfileError("shell.name takes lower-case letters, digits, dots and dashes")
@@ -175,6 +194,8 @@ def _vllm(s) -> None:
         if not isinstance(s[k], str) or not (_REF.fullmatch(s[k]) or (k == "cache" and re.fullmatch(r"/[A-Za-z0-9._/-]+", s[k]))):
             raise ProfileError(f"vllm.{k} is not usable: {s[k]!r}")
     s["revision"], s["needs"] = str(s["revision"] or ""), _needs(s["needs"])
+    if not isinstance(s["cost"], bool):
+        raise ProfileError("vllm.cost is true or false")
     if s["on_failure"] not in ("stop", "continue"):
         raise ProfileError("vllm.on_failure is stop or continue")
     if s["revision"] and not _REF.fullmatch(s["revision"]):
@@ -183,7 +204,12 @@ def _vllm(s) -> None:
         _count("vllm", "gpus", s["gpus"])
     for k in ("repeats", "requests_per_user", "min_requests", "start_timeout_min"):
         _count("vllm", k, s[k])
-    for k in ("warmups", "seed"):
+    good = s["goodput"] = s["goodput"] or {}
+    if not isinstance(good, dict) or good and (set(good) != {"ttft_ms", "tpot_ms"} or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0 for v in good.values())):
+        raise ProfileError("vllm.goodput takes ttft_ms and tpot_ms, the slowest answer that still counts as good")
+    if good and s["client"] == "vllm":
+        raise ProfileError("vllm.goodput is measured by AIPerf: set client to aiperf or both")
+    for k in ("warmups", "warmups_per_user", "seed"):
         _count("vllm", k, s[k], 0)
     s["args"] = s["args"] or {}
     if not isinstance(s["args"], dict):
@@ -218,5 +244,7 @@ def for_cuda12(doc: Dict[str, Any]) -> Dict[str, Any]:
 
 def fingerprint(doc: Dict[str, Any]) -> str:
     """Two results with the same fingerprint ran the same test, whatever the profile was called. Where files are cached and what is skipped does not matter."""
-    steps = [{k: v for k, v in s.items() if k not in ("cache", "start_timeout_min", "timeout_min", "needs", "on_failure") and not (k == "aiperf_image" and s["client"] == "vllm")} for s in doc["steps"]]
+    steps = [{k: v for k, v in s.items() if k not in ("cache", "start_timeout_min", "timeout_min", "needs", "cost", "on_failure") and not (k == "aiperf_image" and s["client"] == "vllm")} for s in doc["steps"]]
+    steps = [{k: v for k, v in s.items() if v or k not in ("warmups_per_user", "goodput")} for s in steps]      # settings that came later: unused, they change nothing
+    steps = [{**s, "version": SYSTEM_VERSION} if s["use"] == "system" else s for s in steps]
     return hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:12]

@@ -42,8 +42,9 @@ module() {
   return 0
 }
 
-GPU_FIELDS=index,name,driver_version,memory.total,memory.used,ecc.mode.current,ecc.errors.uncorrected.volatile.total,mig.mode.current,pcie.link.width.current,pcie.link.width.max
+GPU_FIELDS=index,name,driver_version,memory.total,memory.used,ecc.mode.current,ecc.errors.uncorrected.volatile.total,mig.mode.current,pcie.link.width.current,pcie.link.width.max,power.limit,ecc.errors.corrected.volatile.total
 smi() { has nvidia-smi || return 127; lim 60 nvidia-smi --query-gpu="$GPU_FIELDS" --format=csv,noheader,nounits; }
+replays() { has nvidia-smi || return 127; lim 60 nvidia-smi -q | awk -F: '/Replays Since Reset/ {gsub(/ /, "", $2); print $2}'; }
 fabric_state() { has nvidia-smi || return 127; lim 60 nvidia-smi -q | awk '/^    Fabric$/ {f=1; next} f && /^        (State|Status) / {print; next} f && !/^        / {f=0}'; }
 nvlink() { has nvidia-smi || return 127; lim 60 nvidia-smi nvlink --status; }
 fabric_service() {
@@ -80,6 +81,7 @@ main() {
   section pci pci
   section module module
   section smi smi
+  section replays replays
   section fabric_state fabric_state
   section fabric_service fabric_service
   section nvlink nvlink

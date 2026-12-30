@@ -1,6 +1,7 @@
 """`labagent audit|bench TARGET`: log in to a GPU machine, say whether it is ready, measure it. `check` changes nothing on it."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -43,7 +44,7 @@ def add_parsers(sub) -> None:
     b.add_argument("--provider", metavar="NAME", help="Who runs the machine, for the report")
     b.add_argument("--price", type=float, metavar="USD", help="Dollars per hour, for the cost per million tokens (default: what the instance costs)")
     b.add_argument("--force", action="store_true", help="Go on when the machine check or a step fails")
-    b.add_argument("--metrics", action="store_true", help="Also record temperature, power, clock and memory with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg")
+    b.add_argument("--metrics", action=argparse.BooleanOptionalAction, help="Also record temperature, power, clock and memory with Prometheus, live in Grafana over an ssh tunnel. Saves metrics.csv and metrics.svg. Without the flag the profile decides: burn does")
     b.add_argument("--dry-run", action="store_true", help="Print every command and stop. Logs in nowhere")
     b.add_argument("--output", metavar="DIR", help="Folder for result.json, report.md and raw/ (default ~/.labagent/bench-results/PROFILE-TIME)")
     b.add_argument("--json", action="store_true", help="Print the result as JSON instead of the table")
@@ -148,6 +149,7 @@ A profile runs a test. It downloads containers and puts load on the machine, so 
   labagent audit demo --profile my-test.yaml       your own test: let Claude write the file
 
   --profile NAME|FILE   the test to run, or several: smoke,burn
+  --metrics             record heat, power and clock, live in Grafana. Always on for burn, --no-metrics turns it off
   --dry-run             print every command of the test and stop
   --yes                 do not ask before a load test
   --port N, --key FILE  the ssh port and private key, when the usual ones do not work
@@ -170,8 +172,9 @@ def _audit_args(argv: List[str]):
     p.add_argument("--key")
     p.add_argument("--profile")
     p.add_argument("--yes", action="store_true")
-    for flag in ("--dry-run", "--json", "--force", "--metrics", "--speed"):
+    for flag in ("--dry-run", "--json", "--force", "--speed"):
         p.add_argument(flag, action="store_true")
+    p.add_argument("--metrics", action=argparse.BooleanOptionalAction)
     for flag in ("--model", "--provider", "--output"):
         p.add_argument(flag)
     p.add_argument("--param", action="append", default=[])
@@ -195,7 +198,7 @@ def run_audit(argv: List[str], ssh=None, **clock) -> int:
             if unused:
                 raise HostError(f"{', '.join(unused).replace('_', '-')} needs a test: add --profile smoke, for example")
         if prof and args.dry_run:
-            print(bench.plan(prof, args.metrics))
+            print(bench.plan(prof, _metrics(args, prof)))
             return 0
         if not args.target:
             from .. import short
@@ -305,6 +308,11 @@ def _my_keys(given: Optional[str]) -> Tuple[str, ...]:
     return tuple(security.my_keys(files + (sorted(folder.glob("*.pub")) if folder.is_dir() else [])))
 
 
+def _metrics(args, prof: Dict[str, Any]) -> bool:
+    """--metrics or --no-metrics when given, else what the profile says."""
+    return prof["metrics"] if args.metrics is None else args.metrics
+
+
 def _tunnel(runner) -> str:
     """How to see Grafana. It listens on the machine's own address only."""
     words = ["ssh", "-N", "-L", f"127.0.0.1:{metrics.LOCAL_PORT}:127.0.0.1:{metrics.PORTS['grafana']}"]
@@ -336,8 +344,9 @@ def run_bench(args, ssh=None, **clock) -> int:
         if args.price is not None and not 0 < args.price < 1e5:
             raise HostError("--price must be more than 0")
         prof = profile.load(args.profile, args.model, args.param)
+        prof["metrics"] = _metrics(args, prof)
         if args.dry_run:
-            print(bench.plan(prof, args.metrics))
+            print(bench.plan(prof, prof["metrics"]))
             return 0
         now = datetime.now(timezone.utc)
         folder = Path(args.output) if args.output else state_dir().parent / "bench-results" / f"{prof['name']}-{now:%Y%m%d-%H%M%S}"
@@ -364,15 +373,18 @@ def run_bench(args, ssh=None, **clock) -> int:
         return rc, out, err
 
     b = bench.Bench(prof, remote, say, price, args.force, os.environ.get("HF_TOKEN", ""), minimums=lambda: security.fetch(state_dir().parent / "minimum-versions.json"), my_keys=_my_keys(args.key),
-                    watch=(lambda: say(_tunnel(runner))) if args.metrics else None, **clock)
+                    watch=(lambda: say(_tunnel(runner))) if prof["metrics"] else None, **clock)
     doc = {"schema": "labagent.host-bench/1", "labagent": __version__, "started_at": now.isoformat(timespec="seconds"), "provider": args.provider,
            "price_usd_hour": price, "test_id": profile.fingerprint(prof), "profile": prof, "reproduce": _again(args), **b.play()}
+    doc["compare_id"] = bench.compare_key((doc.get("host") or {}).get("facts") or {}, doc["test_id"])
     doc["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     md = report.markdown(doc)
     (folder / "result.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
     (folder / "report.md").write_text(md, encoding="utf-8")
     for name, body in b.raw.items():
         (folder / name if name.startswith("metrics.") else folder / "raw" / name).write_text(body, encoding="utf-8")
+    for name, body in b.private.items():
+        _private(folder / name, body)
     print(json.dumps(doc, indent=2) if args.json else report.text(doc, Console(sys.stdout, args.color)))
     if b.findings is not None:
         gpus = ((doc.get("host") or {}).get("facts") or {}).get("gpus") or []
@@ -388,6 +400,7 @@ def run_bench(args, ssh=None, **clock) -> int:
         say(f"report.md is marked as a draft: {', '.join(why)}")
     say(f"Saved: {folder.resolve()}\n  report.md    to publish\n  result.json  every number\n  raw/         what each tool printed"
         + ("\n  metrics.csv  every reading, metrics.svg as a chart" if "metrics.svg" in b.raw else "")
+        + ("\n  clustermax.txt  PRIVATE, like security.md" if b.private else "")
         + ("\n  security.md  PRIVATE: for the provider, not for publishing" if b.findings is not None else ""))
     return 0 if doc["status"] == "ok" else 1
 

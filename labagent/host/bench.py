@@ -13,18 +13,26 @@ from pathlib import Path
 from shlex import quote
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import check, metrics, profile as profiles, security
+from . import check, metrics, profile as profiles, security, specs
 from .profile import CLIENTS, VLLM_CUDA12, VLLM_IMAGE
 
 BOX = "labagent-bench"
 AIPERF_BOX = "labagent-aiperf"
 DIAG_TIME = {1: "seconds", 2: "up to 10 minutes", 3: "10 to 35 minutes", 4: "45 minutes to over 2 hours"}   # NVIDIA's times for 4 and 8 GPUs
-SIZES = {"diag": 3}              # GB to download, for the message: 2.7 for DCGM, and about 10 for vLLM
+SIZES = {"diag": 3, "nvbandwidth": 3, "nccl": 10}     # GB to download, for the message: 2.7 for DCGM, 9.1 for NVIDIA's PyTorch, and about 10 for vLLM
+BANDWIDTH = {"host_to_device_memcpy_ce": "to_gpu_gb_s", "device_to_host_memcpy_ce": "from_gpu_gb_s", "host_to_device_bidirectional_memcpy_ce": "to_gpu_both_ways_gb_s",
+             "device_to_host_bidirectional_memcpy_ce": "from_gpu_both_ways_gb_s", "device_local_copy": "local_copy_gb_s", "host_device_latency_sm": "latency_ns"}
+BETWEEN = {"device_to_device_memcpy_read_ce": "one way", "device_to_device_bidirectional_memcpy_read_ce": "while the other way is busy too"}     # one number for each pair of GPUs
+JQ = "ghcr.io/jqlang/jq:1.7.1"  # ClusterMAX needs jq: the project's own image holds it as one file
+PIP = "python:3.12-slim"
 BURN_DROP_PCT = 10.0            # labagent's own limits, not NVIDIA's: some loss is normal as a cold GPU warms up
 BURN_LOAD_PCT = 75.0            # of the power limit. NVIDIA's own power test asks for the same share
 BURN_UNEVEN_PCT = 5.0           # GPUs of one model in one machine
 THROTTLE = {0x08: "hardware slowdown", 0x20: "software thermal limit", 0x40: "hardware thermal limit", 0x80: "power brake"}   # NVML's reason bits
+PERSISTENCE = 29                # DCGM_FR_PERSISTENCE_MODE in NVIDIA's dcgm_errors.h
+REFUSED = re.compile(r"HTTP Error (403|429)")
 LINK_PCT = 50.0                 # of what the PCIe link can carry. A healthy one reaches about 80
+SPEC_PCT = 50                   # of NVIDIA's peak figure. labagent's own limit: peaks are never reached, and how close a healthy card comes differs per model
 SYSTEM_UNEVEN_PCT = 10.0        # a short test, so more room than in the burn
 VLLM_GB = 35                    # the unpacked vLLM image, when it still has to come
 SPREAD_PCT = 5.0                # repeats further apart than this are reported as unsteady
@@ -134,6 +142,10 @@ echo "main=$({docker} exec {BOX} cat {quote(folder + '/refs/main')} 2>/dev/null)
 """
 
 
+def warmups_for(step: Dict[str, Any], users: int) -> int:
+    return step["warmups_per_user"] * users or step["warmups"]
+
+
 def requests_for(step: Dict[str, Any], users: int) -> int:
     return max(step["min_requests"], users * step["requests_per_user"])
 
@@ -160,7 +172,8 @@ def aiperf_script(step: Dict[str, Any], docker: str, work: Dict[str, Any], users
     cmd = ["aiperf", "profile", "--model", step["model"], "--url", "http://127.0.0.1:8000", "--endpoint-type", "completions", "--streaming", "--use-server-token-count",
            "--tokenizer", folder if pinned else step["model"], "--isl", str(work["input_tokens"]), "--isl-stddev", "0", "--osl", str(work["output_tokens"]), "--osl-stddev", "0",
            "--extra-inputs", "ignore_eos:true", "temperature:0", "--concurrency", str(users), "--request-count", str(requests_for(step, users)),
-           *(["--warmup-request-count", str(step["warmups"])] if step["warmups"] else []), "--random-seed", str(step["seed"]),
+           *(["--warmup-request-count", str(warmups_for(step, users))] if warmups_for(step, users) else []), "--random-seed", str(step["seed"]),
+           *(["--goodput", f"time_to_first_token:{step['goodput']['ttft_ms']} inter_token_latency:{step['goodput']['tpot_ms']}"] if step["goodput"] else []),
            "--no-gpu-telemetry", "--no-server-metrics", "--export-level", "summary", "--ui", "none", "--artifact-dir", "/tmp/aiperf"]
     run = (f"{docker} run --name {AIPERF_BOX} --label labagent=bench --network container:{BOX} -v {quote(step['cache'])}:/hf:ro -e HOME=/tmp"
            f"{' -e HF_HUB_OFFLINE=1' if pinned else ''} --entrypoint aiperf {quote(step['aiperf_image'])} {' '.join(quote(a) for a in cmd[1:])} </dev/null >&2")
@@ -171,7 +184,7 @@ def aiperf_script(step: Dict[str, Any], docker: str, work: Dict[str, Any], users
 def load_script(step: Dict[str, Any], docker: str, work: Dict[str, Any], users: int) -> str:
     cmd = ["vllm", "bench", "serve", "--host", "127.0.0.1", "--port", "8000", "--model", step["model"], "--dataset-name", "random",
            "--random-input-len", str(work["input_tokens"]), "--random-output-len", str(work["output_tokens"]), "--ignore-eos", "--temperature", "0",
-           "--num-prompts", str(requests_for(step, users)), "--max-concurrency", str(users), "--num-warmups", str(step["warmups"]), "--seed", str(step["seed"]),
+           "--num-prompts", str(requests_for(step, users)), "--max-concurrency", str(users), "--num-warmups", str(warmups_for(step, users)), "--seed", str(step["seed"]),
            "--percentile-metrics", "ttft,tpot,itl,e2el", "--metric-percentiles", "50,95,99", "--disable-tqdm",
            "--save-result", "--result-dir", "/tmp", "--result-filename", "labagent.json"]
     if re.fullmatch(r"[0-9a-f]{40}", step["revision"]):         # a branch name has no folder of its own. The client loads the tokenizer itself: from the snapshot the server already fetched
@@ -191,6 +204,34 @@ def system_script(step: Dict[str, Any], docker: str) -> str:
     code = Path(__file__).with_name("system_test.py").read_text(encoding="utf-8")
     return (f"{docker} run -d --name {BOX} --label labagent=bench --gpus all --ipc=host {_gpu_env(step['image'])}-v {quote(step['cache'])}:/hf -e SYSTEM_SECONDS={step['seconds']} "
             f"-e SYSTEM_DISK_GB={step['disk_gb']} -e SYSTEM_SKIP={'' if step['network'] else 'network'} --entrypoint python3 {quote(step['image'])} -c {quote(code)}\n")
+
+
+def nvbandwidth_script(step: Dict[str, Any], docker: str, cuda: int = 13) -> str:
+    """NVIDIA's nvbandwidth, as built by NVIDIA for its DCGM image."""
+    program = f"/usr/libexec/datacenter-gpu-manager-4/plugins/cuda{cuda}/nvbandwidth"
+    return f"{docker} run --rm --name {BOX} --label labagent=bench --gpus all --entrypoint {program} {quote(step['image'])} -j -t {' '.join([*BANDWIDTH, *BETWEEN])} </dev/null\n"
+
+
+def nccl_script(step: Dict[str, Any], docker: str, gpus: int) -> str:
+    """NVIDIA's NCCL test: every GPU adds up the same data, and every result is checked (-c 1)."""
+    return (f"{docker} run --rm --name {BOX} --label labagent=bench --gpus all --ipc=host --ulimit memlock=-1 --entrypoint all_reduce_perf {quote(step['image'])} "
+            f"-g {gpus} -b 1M -e {step['max_bytes']} -f 2 -c 1 </dev/null 2>&1\n")
+
+
+def cmax_script(step: Dict[str, Any], docker: str) -> str:
+    """ClusterMAX's audit reads the machine itself, so it runs outside a container, as the login user. It needs jq and two Python packages: all of it
+    goes into a folder that is removed at the end. Its own report folder is in there too."""
+    return f"""d=$(mktemp -d /tmp/labagent-cmax.XXXXXX) || exit 1
+trap 'rm -rf "$d"' EXIT
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null || {{ echo 'needs Python 3.10 or newer on the machine' >&2; exit 1; }}
+mkdir "$d/lib" "$d/bin" "$d/home" || exit 1
+{docker} run --rm --label labagent=bench -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$d/lib":/w {PIP} pip install -q --no-cache-dir --disable-pip-version-check --target /w clustermax=={step['version']} </dev/null >&2 || exit 1
+c=$({docker} create {JQ} </dev/null) && {docker} cp "$c:/jq" - | tar -xO >"$d/bin/jq" && chmod +x "$d/bin/jq" || exit 1
+{docker} rm "$c" >/dev/null
+where=--vm; if command -v systemd-detect-virt >/dev/null 2>&1 && [ "$(systemd-detect-virt --vm)" = none ]; then where=--standalone; fi
+HOME="$d/home" PATH="$d/bin:$PATH" PYTHONPATH="$d/lib" timeout 600 python3 -m cmax.cli audit $where -y </dev/null 2>&1
+echo "@@ rc $?"
+"""
 
 
 def burn_state_script(docker: str) -> str:
@@ -225,6 +266,7 @@ def read_diag(rc: int, out: str) -> Dict[str, Any]:
         return {"status": "fail", "summary": f"DCGM gave no readable result (exit code {rc})", "tests": {}, "messages": []}
     tests: Dict[str, str] = {}
     said: List[str] = []
+    setup: List[str] = []
     measured: Dict[int, Dict[str, Any]] = {}
 
     def walk(x: Any) -> None:
@@ -244,25 +286,106 @@ def read_diag(rc: int, out: str) -> Dict[str, Any]:
                             measured.setdefault(r["entity_id"], {"gpu": r["entity_id"]}).update(got)
                     said.extend(f"{x['name']}: {w['warning']}" for w in (r.get("warnings") or [] if isinstance(r, dict) else []) if isinstance(w, dict) and w.get("warning"))
                 tests[x["name"]] = next((s for s in ("fail", "warn", "pass", "skip") if s in found), "unknown")
+                codes = [w.get("error_id") for r in x["results"] if isinstance(r, dict) for w in r.get("warnings") or [] if isinstance(w, dict)]
+                if tests[x["name"]] == "fail" and codes and set(codes) == {PERSISTENCE}:
+                    tests[x["name"]] = "warn"                   # a setting of the machine, not a broken GPU, and labagent changes no settings
+                    setup.append("persistence mode is off")
             else:
                 for y in x.values():
                     walk(y)
     walk(doc)
+    if tests.get("nvbandwidth") == "skip":                      # DCGM leaves it out unless asked, on every card. The nvbandwidth step runs it
+        tests["nvbandwidth"] = "off"
     by = {s: [n for n, v in tests.items() if v == s] for s in ("fail", "warn", "pass", "skip")}
     if by["fail"]:
         status, text = "fail", f"failed: {', '.join(by['fail'])}"
-    elif rc != 0 or not by["pass"]:
+    elif (rc != 0 and not setup) or not by["pass"]:
         status, text = "fail", f"no test passed or DCGM stopped early (exit code {rc})"
     else:
-        status, text = ("warn" if by["warn"] else "ok"), f"{len(by['pass'])} test{'s' if len(by['pass']) != 1 else ''} passed" + (f", warnings: {', '.join(by['warn'])}" if by["warn"] else "")
+        status, text = ("warn" if by["warn"] else "ok"), f"{len(by['pass'])} test{'s' if len(by['pass']) != 1 else ''} passed" + (f", warnings: {', '.join(by['warn'])}" if by["warn"] else "") + (f" ({setup[0]})" if setup else "")
     return {"status": status, "summary": text + (f". Not run on this GPU: {', '.join(by['skip'])}" if by["skip"] else ""), "tests": tests, "measured": [measured[g] for g in sorted(measured)], "messages": said[:20]}
+
+
+def read_nvbandwidth(out: str) -> Dict[str, Any]:
+    """Numbers per GPU, and for each pair of GPUs. A test that NVIDIA waives (pairs, on a machine with one GPU) is no failure."""
+    try:
+        tests = json.loads(out[out.index("{"):out.rindex("}") + 1])["nvbandwidth"]["testcases"]
+        by = {t["name"]: t for t in tests}
+    except (ValueError, KeyError, TypeError):
+        return {"status": "fail", "summary": "nvbandwidth gave no readable result", "gpus": [], "pairs": []}
+    number = lambda x: float(x) if re.fullmatch(r"[0-9.]+", str(x)) else None      # noqa: E731  # N/A: a GPU with itself
+    bad = [n for n, t in by.items() if t.get("status") not in ("Passed", "Waived")] + [n for n in BANDWIDTH if n not in by or by[n].get("status") == "Waived"]
+    gpus: Dict[int, Dict[str, Any]] = {}
+    for name, key in BANDWIDTH.items():
+        for row in by.get(name, {}).get("bandwidth_matrix") or []:
+            for i, x in enumerate(row):
+                if number(x) is not None:
+                    gpus.setdefault(i, {"gpu": i})[key] = round(number(x), 1)
+    pairs = []
+    for name, how in BETWEEN.items():
+        got = [number(x) for row in by.get(name, {}).get("bandwidth_matrix") or [] for x in row if number(x) is not None]
+        if got:
+            pairs.append({"how": how, "pairs": len(got), "slowest_gb_s": round(min(got), 1), "median_gb_s": round(statistics.median(got), 1), "fastest_gb_s": round(max(got), 1)})
+    if bad or not gpus:
+        return {"status": "fail", "summary": f"did not pass: {', '.join(dict.fromkeys(bad)) or 'no GPU was measured'}", "gpus": list(gpus.values()), "pairs": pairs}
+    uneven = [k for k in ("to_gpu_gb_s", "from_gpu_gb_s") if len(gpus) > 1 and min(g.get(k, 0) for g in gpus.values()) < LINK_PCT / 100 * max(g.get(k, 0) for g in gpus.values())]
+    pair = [p["how"] for p in pairs if p["slowest_gb_s"] < LINK_PCT / 100 * p["fastest_gb_s"]]
+    notes = ["one GPU has less than half the CPU link speed of another"] * bool(uneven) + ["one pair of GPUs has less than half the speed of another"] * bool(pair)
+    return {"status": "warn" if notes else "ok", "summary": ". ".join(notes) or "every test passed", "gpus": [gpus[i] for i in sorted(gpus)], "pairs": pairs}
+
+
+def read_nccl(rc: int, out: str) -> Dict[str, Any]:
+    """One line for each message size: size, count, type, op, root, then time, algorithm speed, bus speed and wrong values, for separate and shared buffers."""
+    rows, wrong = [], 0
+    for line in out.splitlines():
+        w = line.split()
+        if len(w) == 13 and w[0].isdigit() and w[3] == "sum":
+            try:
+                rows.append({"bytes": int(w[0]), "time_us": float(w[5]), "bus_gb_s": float(w[7])})
+                wrong += int(w[8]) + int(w[12])
+            except ValueError:
+                continue
+    v = re.search(r"nccl-tests version (\S+).*nccl-library=(\d+)", out)
+    doc: Dict[str, Any] = {"results": [], "sizes": rows, "wrong": wrong, "best_bus_gb_s": max((r["bus_gb_s"] for r in rows), default=None)}
+    if v:
+        doc.update(test_version=v.group(1), nccl=".".join(str(int(x)) for x in (v.group(2)[:-4], v.group(2)[-4:-2], v.group(2)[-2:])))
+    if rc != 0 or not rows or wrong:
+        return {**doc, "status": "fail", "summary": f"{wrong} wrong values" if wrong else f"the test stopped early (exit code {rc})"}
+    return {**doc, "status": "ok", "summary": f"every value correct, up to {doc['best_bus_gb_s']} GB/s for each GPU"}
+
+
+def read_cmax(out: str) -> Optional[Dict[str, int]]:
+    """How many checks ended how: the last line of ClusterMAX's report."""
+    m = re.findall(r"^(\d+) failed, (\d+) warnings?, (\d+) passed, (\d+) skipped", out, re.M)
+    return dict(zip(("failed", "warnings", "passed", "skipped"), map(int, m[-1]))) if m else None
+
+
+def compare_key(facts: Dict[str, Any], test_id: str) -> Optional[str]:
+    """Only results with the same key are apples to apples: the exact card (NVIDIA's name tells SXM from PCIe), how many, their power limit, ECC and the test."""
+    gpus = facts.get("gpus") or []
+    if not gpus or len({(g["name"], g.get("power_limit_w"), g["ecc"]) for g in gpus}) != 1:
+        return None                                             # mixed cards or settings compare with nothing
+    g = gpus[0]
+    words = [f"{len(gpus)}x", g["name"].replace("NVIDIA", ""), f"{g['power_limit_w']}w" if g.get("power_limit_w") else "", {"Enabled": "ecc", "Disabled": "no-ecc"}.get(g["ecc"], ""), test_id]
+    return re.sub(r"[^a-z0-9]+", "-", " ".join(words).lower()).strip("-")
+
+
+def _too_slow(d: Dict[str, Any]) -> List[str]:
+    """Under half of NVIDIA's peak and not at the power limit: something is wrong. At the power limit it is how the card is built, and the report says so."""
+    out = []
+    for key, what in (("tflops_32bit", "32-bit matrix math"), ("tflops_bf16", "bf16 matrix math"), ("memory_gb_s", "GPU memory")):
+        got = d["against_spec"].get(key)
+        if got and got["pct"] < SPEC_PCT and "power limit" not in ((d.get("under_load") or {}).get(key) or {}).get("slowed_by", []):
+            out.append(f"slow GPU {d['gpu']}: {what} reaches {got['pct']}% of NVIDIA's figure")
+    held = sorted({n for load in (d.get("under_load") or {}).values() for n in load["slowed_by"]} - {"power limit"})
+    return out + ([f"GPU {d['gpu']} was slowed by: {', '.join(held)}"] if held else [])
 
 
 def read_system(out: str) -> Dict[str, Any]:
     """Numbers, not grades: only a GPU that does not work is a failure. A test that could not run, a slow PCIe link and uneven GPUs are warnings."""
     tests: Dict[str, Any] = {}
     gpus: List[Dict[str, Any]] = []
-    errors, notes, done = [], [], False
+    errors, notes, refused, done = [], [], [], False
     for line in out.splitlines():
         try:
             d = json.loads(line)
@@ -278,11 +401,18 @@ def read_system(out: str) -> Dict[str, Any]:
             (errors if name in ("gpu", "links") else notes).append(f"{name} test did not run: {d['error']}")
         elif name == "gpu":
             gpus.append(d)
+            d["against_spec"] = specs.compare(d.get("name") or "", d)
+            for load in (d.get("under_load") or {}).values():
+                why = load.pop("reasons", 0)
+                load["slowed_by"] = [n for bit, n in {0x04: "power limit", **THROTTLE}.items() if why & bit]
+            notes += _too_slow(d)
             if d.get("pcie_max_gb_s") and min(d["to_gpu_gb_s"], d["from_gpu_gb_s"]) < d["pcie_max_gb_s"] * LINK_PCT / 100:
                 notes.append(f"slow link to GPU {d['gpu']}: {min(d['to_gpu_gb_s'], d['from_gpu_gb_s'])} GB/s, and {d['pcie']} can carry {d['pcie_max_gb_s']}")
         else:
             tests[name] = d
-            notes += [f"not measured: {x}" for x in d.get("not_measured", [])]
+            # A website that says "too many requests" tells nothing about this machine: named in the report, but no warning.
+            notes += [f"not measured: {x}" for x in d.get("not_measured", []) if not REFUSED.search(x)]
+            refused += [x.split(":")[0].replace("_mbit_s", "").replace("_", " ") for x in d.get("not_measured", []) if REFUSED.search(x)]
     if not gpus and not errors:
         errors.append("no GPU was measured")
     if not done:
@@ -290,7 +420,7 @@ def read_system(out: str) -> Dict[str, Any]:
     speed = [g["tflops_bf16"] for g in gpus]
     if len(speed) > 1 and (max(speed) - min(speed)) / (max(speed) or 1) * 100 > SYSTEM_UNEVEN_PCT:
         notes.append(f"uneven GPUs: {min(speed)} to {max(speed)} TFLOPS")
-    return {"status": "fail" if errors else "warn" if notes else "ok", "summary": ". ".join(errors + notes) or "every test ran", "tests": tests, "gpus": gpus}
+    return {"status": "fail" if errors else "warn" if notes else "ok", "summary": ". ".join(errors + notes + [f"the test website refused, so not measured: {', '.join(refused)}"] * bool(refused)) or "every test ran", "tests": tests, "gpus": gpus}
 
 
 def _timeline(per: Dict[int, Dict[str, List[Any]]], points: int = 8) -> List[Dict[str, Any]]:
@@ -408,6 +538,8 @@ def read_aiperf(raw: Dict[str, Any]) -> Dict[str, Any]:
            "output_throughput": get("output_token_throughput"), "total_token_throughput": get("total_token_throughput"), "request_throughput": get("request_throughput")}
     for ours, name, stats in (("ttft", "time_to_first_token", ("p50", "p95", "p99")), ("tpot", "inter_token_latency", ("p50", "p95")), ("e2el", "request_latency", ("p50", "p95"))):
         out.update({f"{p}_{ours}_ms": get(name, p) for p in stats})
+    if raw.get("good_request_fraction"):
+        out["good_fraction"] = get("good_request_fraction")
     return out
 
 
@@ -419,6 +551,9 @@ def summarize(work: Dict[str, Any], users: int, requests: int, runs: List[Dict[s
     for name, key in METRICS.items():
         got = [float(r[key]) for r in runs if isinstance(r.get(key), (int, float))]
         row[name] = round(statistics.median(got), 2) if len(got) == len(runs) else None
+    good = [float(r["good_fraction"]) for r in runs if isinstance(r.get("good_fraction"), (int, float))]
+    if good and len(good) == len(runs):
+        row["good_pct"] = round(statistics.median(good) * 100, 1)
     speed = [float(r.get("output_throughput") or 0) for r in runs]
     mid = statistics.median(speed)
     row["spread_pct"] = round((max(speed) - min(speed)) / mid * 100, 1) if len(runs) > 1 and mid else None
@@ -441,6 +576,7 @@ class Bench:
                  minimums: Callable[[], Optional[Dict[str, Any]]] = lambda: None, my_keys: Tuple[str, ...] = (), watch: Optional[Callable[[], None]] = None):
         self.watch, self.recording, self.times = watch, None, []      # type: ignore[assignment]  # watch: called when Grafana is up. None: no metrics
         self.minimums, self.my_keys = minimums, my_keys
+        self.private: Dict[str, str] = {}                       # file name -> text, for the owner only
         self.findings, self.table = None, None                  # type: ignore[assignment]  # private: never part of what play() returns
         self.profile, self._run, self.log, self.price, self.force, self.token = profile, run, log, price, force, token
         self.sleep, self.clock, self.raw = sleep, clock, {}      # type: ignore[assignment]
@@ -583,11 +719,16 @@ class Bench:
         errors = lambda d: sum(g["ecc_errors"] or 0 for g in d["facts"]["gpus"])      # noqa: E731
         if errors(b) > errors(a):
             new.append("new uncorrected memory errors")
+        soft = []
+        for key, what in (("ecc_corrected", "corrected memory errors"), ("pcie_replays", "PCIe replays")):
+            grown = sum(max((y.get(key) or 0) - (x.get(key) or 0), 0) for x, y in zip(a["facts"]["gpus"], b["facts"]["gpus"]))
+            if grown:
+                soft.append(f"{grown} {what} during the test")
         if len(b["facts"]["gpus"]) < len(a["facts"]["gpus"]):
             new.append("a GPU disappeared")
         unread = get(b, "xid")["status"] == "unknown"
-        return {"status": "fail" if new else "unknown" if unread else "ok",
-                "summary": ". ".join(new) or ("no new memory errors, but the kernel log could not be read" if unread else "no new GPU errors")}
+        return {"status": "fail" if new else "warn" if soft else "unknown" if unread else "ok",
+                "summary": ". ".join(new + soft) or ("no new memory errors, but the kernel log could not be read" if unread else "no new GPU errors")}
 
     def _until(self, script: str, minutes: int, what: str, limit: int) -> str:
         """Ask every 15 seconds while the answer is `true`, and return the answer that is not. A detached test runs on without us, so a dropped
@@ -644,6 +785,54 @@ class Bench:
         self.findings = security.evaluate(parts, self.table, self.my_keys)
         out["summary"] = "done, the findings are in a private file"
         self.log(f"  {security.verdict(self.findings)}")
+
+    def _nvbandwidth(self, step, out, i) -> None:
+        self._image(step, out)
+        out["image"] = step["image"]
+        branch = str(self.facts.get("driver") or "").split(".")[0]
+        cuda = 12 if branch.isdigit() and int(branch) < check.CUDA13_BRANCH else 13
+        self.log("nvbandwidth: NVIDIA's test of the links between CPU and GPUs, about a minute")
+        try:
+            rc, text, err = self._run(nvbandwidth_script(step, self.docker, cuda), 1800)
+        finally:
+            self._clean("nvbandwidth")
+        self.raw[f"{i}-nvbandwidth.txt"] = text + err
+        out.update(read_nvbandwidth(text))
+        if rc != 0 and out["status"] != "fail":
+            out.update(status="fail", summary=f"nvbandwidth ended with exit code {rc}")
+        self.log(f"  {out['status']}: {out['summary']}")
+
+    def _nccl(self, step, out, i) -> None:
+        gpus, branch = len(self.facts.get("gpus") or []), str(self.facts.get("driver") or "").split(".")[0]
+        out["image"] = step["image"]
+        if gpus < 2:
+            raise DoesNotFit("NVIDIA's NCCL test needs two GPUs or more")
+        if step["image"] == profiles.PYTORCH and branch.isdigit() and int(branch) < check.CUDA13_BRANCH:
+            raise DoesNotFit(f"NVIDIA's NCCL test comes in a CUDA 13 image, which needs driver R{check.CUDA13_BRANCH}")
+        self._image(step, out)
+        self.log(f"nccl: NVIDIA's all-reduce test over {gpus} GPUs, a few minutes")
+        try:
+            rc, text, err = self._run(nccl_script(step, self.docker, gpus), 3600)
+        finally:
+            self._clean("nccl")
+        self.raw[f"{i}-nccl.txt"] = text + err
+        out.update(read_nccl(rc, text), gpu_count=gpus)
+        self.log(f"  {out['status']}: {out['summary']}")
+
+    def _cmax(self, step, out, i) -> None:
+        """Like the security step: what it finds is for the owner and the provider, and does not stop the run."""
+        out["version"] = step["version"]
+        self.log(f"cmax: SemiAnalysis's ClusterMAX audit {step['version']}, read only")
+        try:
+            text = self._must(cmax_script(step, self.docker), "ClusterMAX's audit", 1200)
+        except ValueError as e:
+            out.update(status="unknown", summary="ClusterMAX's audit could not run")
+            self.log(f"  warning: {e}")
+            return
+        n = read_cmax(text)
+        self.private["clustermax.txt"] = text
+        out.update(status="ok" if n else "unknown", summary="done, the findings are in a private file" if n else "ClusterMAX's audit did not finish")
+        self.log("  " + (", ".join(f"{v} {k}" for k, v in n.items()) + ". Many checks are about clusters. The list is private: clustermax.txt" if n else "warning: it did not finish, see clustermax.txt"))
 
     def _shell(self, step, out, i) -> None:
         self.log(f"shell: {step['name']}")
@@ -707,7 +896,7 @@ class Bench:
 
     def _vllm(self, step, out, i) -> None:
         d, n = self.docker, self._gpus(step)
-        out.update(model=step["model"], image=step["image"], gpus=n, args=step["args"], results=[])
+        out.update(model=step["model"], image=step["image"], gpus=n, args=step["args"], goodput=step["goodput"], results=[])
         have = sum(g["memory_mib"] or 0 for g in self.facts["gpus"][:n]) * 1024 ** 2 / 1e9
         if have < step["needs"].get("vram_gb", 0) and not self.force:
             raise DoesNotFit(f"{step['model']} needs {step['needs']['vram_gb']} GB of GPU memory, and {n} GPU{'s' if n > 1 else ''} here have {have:.0f} GB")
@@ -764,7 +953,7 @@ class Bench:
             self.raw[f"{i}-{'aiperf-' if client == 'aiperf' else ''}{work['name']}-c{users}-run{k + 1}.json"] = json.dumps(raw, indent=2)
             runs.append(read_aiperf(raw) if client == "aiperf" else raw)
             gpu.append(g)
-        row = {"client": client, **summarize(work, users, count, runs, gpu, self.price)}
+        row = {"client": client, **summarize(work, users, count, runs, gpu, self.price if step["cost"] else None)}
         out["results"].append(row)
         self.log(f"  {row['output_tok_s']} output tokens/s, first token {row['ttft_ms_p50']} ms (p50)")
 
@@ -779,6 +968,12 @@ def plan(profile: Dict[str, Any], record: bool = False) -> str:
             parts += [("diag: prepare", prepare_script(s, "docker")), ("diag: image", pull_script(s, "docker")),
                       (f"diag: start DCGM level {s['level']}", diag_start_script(s, "docker")), ("diag: is it done? (asked until it is)", diag_state_script("docker")),
                       ("diag: result", diag_result_script("docker")), ("diag: clean up", cleanup_script("docker"))]
+        elif s["use"] == "nvbandwidth":
+            parts += [("nvbandwidth: prepare", prepare_script(s, "docker")), ("nvbandwidth: image", pull_script(s, "docker")), ("nvbandwidth: run", nvbandwidth_script(s, "docker"))]
+        elif s["use"] == "nccl":
+            parts += [("nccl: prepare (skipped with one GPU)", prepare_script(s, "docker")), ("nccl: image", pull_script(s, "docker")), ("nccl: run, here for 8 GPUs", nccl_script(s, "docker", 8))]
+        elif s["use"] == "cmax":
+            parts.append(("cmax (read only)", cmax_script(s, "docker")))
         elif s["use"] == "shell":
             parts.append((f"shell {s['name']}", s["run"] + "\n"))
         elif s["use"] == "security":

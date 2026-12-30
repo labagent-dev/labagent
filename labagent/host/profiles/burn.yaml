@@ -4,6 +4,7 @@
 name: burn
 description: Burn-in. NVIDIA DCGM level 4, then 15 minutes of checked matrix math. About an hour
 needs: {vram_gb: 8, disk_gb: 50}
+metrics: true              # record heat, power and clock, live in Grafana. --no-metrics turns it off for one run
 steps:
   - use: diag
     level: 4

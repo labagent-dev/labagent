@@ -8,6 +8,7 @@ labagent audit demo --profile smoke                      # what is this machine?
 labagent audit demo --profile security                   # only the security part of smoke, about a minute
 labagent audit demo --profile burn                       # about an hour: does it stay healthy and cool under load?
 labagent audit demo --profile llm                        # how fast does it serve language models?
+labagent audit demo --profile core --provider "Example Cloud"   # 3 to 4 hours: the run to publish, with the official tools
 labagent audit demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
 labagent audit demo                                      # no profile: read only, nothing is run or downloaded
 labagent audit ubuntu@203.0.113.7 --profile llm --price 0.53   # any machine; the price gives $ per 1M tokens
@@ -40,11 +41,14 @@ labagent audit demo --profile my-test.yaml
 | `security` | Known security problems: versions, open ports, logins, leftovers. Read only | none |
 | `system` | Speed of the CPU, RAM, disk, network and each GPU, and the software versions | `image`, `seconds` for each test, `disk_gb` of the test file, `network` (true or false), `cache` |
 | `diag` | NVIDIA DCGM diagnostics, from NVIDIA's own container: nothing is installed on the machine | `level` 1 to 4, `image`, `timeout_min` |
-| `vllm` | Serves a model with vLLM and measures it with `vllm bench serve`, NVIDIA AIPerf or both | `image`, `model`, `revision`, `client` (vllm, aiperf or both), `aiperf_image`, `gpus`, `args`, `workloads`, `concurrency`, `repeats`, `requests_per_user`, `min_requests`, `warmups`, `seed`, `start_timeout_min`, `cache`, `needs`, `on_failure` (stop or continue) |
+| `nvbandwidth` | NVIDIA's [nvbandwidth](https://github.com/NVIDIA/nvbandwidth): CPU to GPU, inside a GPU and between GPUs. The program is the one in NVIDIA's DCGM image | `image` |
+| `nccl` | `all_reduce_perf` of NVIDIA's [nccl-tests](https://github.com/NVIDIA/nccl-tests), every value checked. Needs two GPUs and driver R580, else it is skipped | `image`, `max_bytes` |
+| `cmax` | SemiAnalysis's [ClusterMAX](https://github.com/SemiAnalysisAI/ClusterMAX) audit of settings and security, read only. The result is private | `version` |
+| `vllm` | Serves a model with vLLM and measures it with `vllm bench serve`, NVIDIA AIPerf or both | `image`, `model`, `revision`, `client` (vllm, aiperf or both), `aiperf_image`, `gpus`, `args`, `workloads`, `concurrency`, `repeats`, `requests_per_user`, `min_requests`, `warmups`, `warmups_per_user`, `goodput` (`ttft_ms` and `tpot_ms`, with AIPerf), `seed`, `start_timeout_min`, `cache`, `needs`, `cost` (false: no price per token), `on_failure` (stop or continue) |
 | `burn` | Checked matrix math on every GPU with PyTorch, and traffic between the GPUs | `image`, `minutes`, `memory` (share of GPU memory to fill, default 0.85) |
 | `shell` | Your own bash script on the machine. Exit code 0 is a pass | `name`, `run`, `timeout_min` |
 
-A profile may have several steps of one kind, for example two models. `needs` (`vram_gb`, `disk_gb`) stops a run before a download that cannot fit. Inside a `vllm` step it skips only that model.
+A profile may have several steps of one kind, for example two models. `metrics: true` records heat, power and clock during the run ([below](#metrics-prometheus-and-grafana)). `needs` (`vram_gb`, `disk_gb`) stops a run before a download that cannot fit. Inside a `vllm` step it skips only that model.
 
 Small changes need no file:
 
@@ -62,12 +66,16 @@ The `system` step takes about 3 minutes, plus the download of the image. It runs
 | Part | How |
 |---|---|
 | CPU | sysbench, on one thread and on all |
-| RAM | sysbench, 64 MB for each thread |
+| RAM | sysbench, every thread with its own 64 MB (less on a machine with little RAM), so the CPU's cache cannot hold it |
 | Disk | fio with direct I/O: 1 MB blocks in order and 4 KB blocks at random, on the disk that holds the models |
 | Network | 8 connections to Cloudflare (down, up) and to Hugging Face (down), 10 seconds each. On a fast link this moves several GB. Above about 10 Gbit/s the test program itself may be the limit |
 | GPU | PyTorch: matrix math in 16 and 32 bit, GPU memory, both ways over PCIe, and from each GPU to the next |
 
-These are measurements, not grades. It warns when a test could not run, when a PCIe link carries less than half of what it can, and when GPUs of one machine differ by more than 10%. It fails when a GPU does not work.
+For the common data-center cards the report also gives the share of NVIDIA's own peak figure ([the list](../labagent/host/specs.py), with sources), and the clock, power and limits during the matrix math. A card without confirmed figures says so. No real program reaches a peak, so use the percentages to compare machines with the same card. A card at its power limit is as fast as it is built to be. Under 50% without that limit is a warning; the 50% is labagent's own.
+
+The tiny model shows that the driver, Docker and vLLM work together. Its runs take seconds, so `smoke` gives no cost per token (`cost: false` in the profile). Use `llm` for that.
+
+These are measurements, not grades. A test website that refuses (too many requests) is named and is no warning. It warns when a test could not run, when a PCIe link carries less than half of what it can, and when GPUs of one machine differ by more than 10%. It fails when a GPU does not work.
 
 ## Security: private by default
 
@@ -91,6 +99,27 @@ An old version is normal on a rented machine, so it is not a failure. Results ar
 - `ok`, or `unknown` when it could not be read.
 
  The findings go to the terminal, `security.md` and `security.json`, readable only by you. **They are never in `report.md` or `result.json`, and they do not fail the run.** Send `security.md` to the provider and give them time to fix it before you write about it. It is not a complete security review.
+
+## Core: the run to publish
+
+`core` measures one machine with the official tools, for a public comparison of one card across clouds.
+
+| Part | Tool | Whose |
+|---|---|---|
+| Settings and security | ClusterMAX audit 0.3.0 | SemiAnalysis |
+| GPU health | DCGM diagnostics, level 3 | NVIDIA |
+| Links | nvbandwidth | NVIDIA |
+| All GPUs together | NCCL tests (two GPUs or more) | NVIDIA |
+| Serving two models, on one GPU | vLLM as the server, AIPerf 0.15.0 to measure | vLLM project, NVIDIA |
+| CPU, RAM, disk, network, 15 minutes of checked matrix math | sysbench, fio, PyTorch | labagent's own scripts |
+
+- **What compares.** The report has a comparison id: the exact card, how many, their power limit, ECC and the test id. Compare results only when it is the same. One machine is one sample: test more than one before you write about a cloud.
+- **The load** has the shape SemiAnalysis uses in InferenceX: 8,192 tokens in and 1,024 out, 10 requests and 2 warm-ups for each user. Their lengths vary from 80% to 100% and their models are other ones, so do not put these numbers next to theirs.
+- **Fast enough** is the share of requests that kept to the time limits of MLPerf Inference: 2,000 ms and 100 ms per token for the 8B model (from Llama 3.1 8B), 3,000 and 80 ms for gpt-oss-120b. The limits come from MLPerf, the test does not: **this is not an MLPerf result**.
+- **ClusterMAX's audit** runs on the machine as your login user, from a temporary folder that is removed. Its list is in `clustermax.txt`, readable only by you. Many of its checks are about clusters. It is not a ClusterMAX rating, and SemiAnalysis's performance tests are not public.
+- With a driver before R580 there is no NCCL test, and vLLM is an older version with another test id.
+
+After the test labagent also compares the corrected memory errors and the PCIe replays with those before it. New ones are a warning.
 
 ## LLM: several models
 
@@ -132,8 +161,12 @@ The report also shows heat over time: temperature, power, clock and speed in eig
 
 ## Metrics: Prometheus and Grafana
 
+The `burn` profile records these by itself. `--no-metrics` turns it off for one run, `--metrics` turns it on for any other profile, and `metrics: true` in a profile file turns it on for good:
+
 ```bash
-labagent audit NAME --profile burn --metrics
+labagent audit NAME --profile burn                 # with metrics
+labagent audit NAME --profile burn --no-metrics    # without
+labagent audit NAME --profile smoke --metrics
 ```
 
 This starts three containers next to the test: NVIDIA's DCGM exporter, Prometheus and Grafana. They read temperature, memory temperature, power, clock, load and used memory of every GPU each 5 seconds. It works with every profile. The first time downloads about 1 GB.
@@ -143,19 +176,21 @@ This starts three containers next to the test: NVIDIA's DCGM exporter, Prometheu
 - **Afterwards** the containers and their data are removed from the machine. Take screenshots and recordings of Grafana while the test runs.
 - Trouble with the metrics gives a warning and never stops the test. The test id stays the same, and `report.md` says that the metrics ran.
 
-vLLM's own metrics (queue, tokens per second) are not recorded. The exporter reads device values only, not the `DCGM_FI_PROF_*` profiling values, which need extra rights.
+vLLM's own metrics (queue, tokens per second) are not recorded. In `smoke,burn,llm` they cover the whole run, because `burn` is part of it. The exporter reads device values only, not the `DCGM_FI_PROF_*` profiling values, which need extra rights.
+
+NVIDIA says that nothing may read the GPU while its extended diagnostics (EUD) run. NVIDIA's DCGM image does not contain them, so level 4 here does not run them. If you name your own `diag` image that does, set `metrics: false`.
 
 ## Results
 
 The folder (`--output`, default `~/.labagent/bench-results/PROFILE-TIME`) holds `report.md` (a page for a website), `result.json` (schema `labagent.host-bench/1`) and `raw/`, what each tool printed. The terminal shows a short table; the image digest, the model revision and every machine check are in `report.md`. The exit code is 0 when everything passed, 1 when something failed (what was measured is still written) and 2 when the run could not start.
 
-- **test id**: a hash of the steps. Two results with the same id ran the same test. The GPU count and driver are not in it: they are in the result.
+- **test id**: a hash of the steps. Two results with the same id ran the same test. The GPU count and driver are not in it: they are in the result. When labagent changes how `system` measures something, that id changes too.
 - Every number is the **median** of the repeats. **Spread** is the distance between the fastest and slowest repeat; above 5% the level is marked `warn`.
 - **Prefix caching is off**. The repeats send the same prompts, and a cache would make them look faster than they are.
 - **Power** is the mean while the GPUs were busy, added up over all GPUs.
 - **$ per 1M output tokens** is the hourly price divided by the output tokens of that level, as if the machine ran at it all hour.
 
-`report.md` and `result.json` hold no address, serial number or GPU UUID. `report.md` starts with YAML front matter (`title`, `description`, `slug`, `date`, `gpu`, `provider`, `test_id` and more). `draft: true` with a `draft_reason` means it is not ready to publish: the run failed, had fewer than 3 repeats, or names no `--provider`. **Read `raw/` and the output of your own `shell` steps before you publish them**: DCGM and your scripts may print such things.
+`report.md` and `result.json` hold no address, serial number or GPU UUID. `report.md` starts with YAML front matter (`title`, `description`, `slug`, `date`, `gpu`, `provider`, `test_id` and more). `draft: true` with a `draft_reason` means it is not ready to publish: the run failed, had fewer than 3 repeats, names no `--provider`, or was made with an unreleased labagent. **Read `raw/` and the output of your own `shell` steps before you publish them**: DCGM and your scripts may print such things.
 
 **Verified on 2026-12-28**, on rented machines with one GPU: the tiny model of the `smoke` profile and the whole `burn` profile (DCGM level 4, then 15 minutes of matrix math) on an RTX A6000; `burn` with `--metrics`, DCGM level 2 and 5 minutes on an A100 80GB. On that A100 the matrix math drew only 63% of the 500 W power limit, so there it is not a full load, and labagent warns about it.
 

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 import yaml
@@ -30,6 +31,27 @@ AIPERF = {"schema_version": "1.7", "aiperf_version": "0.15.0", "was_cancelled": 
           "completed_request_count": {"unit": "requests", "avg": 1000.0}, "output_token_throughput": {"unit": "tokens/sec", "avg": 44.0},
           "total_token_throughput": {"unit": "tokens/sec", "avg": 210.0}, "request_throughput": {"unit": "requests/sec", "avg": 0.3},
           "time_to_first_token": _spread(80.0), "inter_token_latency": _spread(22.0), "request_latency": _spread(6000.0)}
+
+
+def nvb(n=1, status="Passed", pair=250.0, **slow):
+    """What nvbandwidth 0.10.0 -j prints. One GPU: as on a real L4, where NVIDIA waives the tests between GPUs."""
+    row = lambda name, x: {"name": name, "status": status, "bandwidth_matrix": [[str(slow.get(name, x))] * n]}      # noqa: E731
+    pairs = [[("N/A" if i == j else str(pair)) for j in range(n)] for i in range(n)]
+    tests = [row(k, v) for k, v in zip(bench.BANDWIDTH, (27.0404, 26.401, 22.9903, 22.6703, 115.489, 876.308))]
+    tests += [{"name": k, "status": "Passed", "bandwidth_matrix": pairs} if n > 1 else {"name": k, "status": "Waived"} for k in bench.BETWEEN]
+    return json.dumps({"nvbandwidth": {"version": "v0.10.0", "testcases": tests}})
+
+
+# The layout of a real run of NVIDIA's image 26.01 on an L4. The bus speeds are made up: with one GPU they are 0.
+NCCL = """# nccl-tests version 2.17.8 nccl-headers=22902 nccl-library=22902
+# Collective test starting: all_reduce_perf
+#  Rank  0 Group  0 Pid    115 on d9bd42c34bc1 device  0 [0000:07:00] NVIDIA H100
+#       size         count      type   redop    root     time   algbw   busbw  #wrong     time   algbw   busbw  #wrong
+     8388608       2097152     float     sum      -1    67.72  123.88  210.00       0     0.52   15992    0.00       0
+    67108864      16777216     float     sum      -1   579.57  115.79  390.50       0     0.59  113937    0.00       0
+# Out of bounds values : 0 OK
+"""
+CMAX = "FAIL     Software / Perf  [software.perf.installed]\n         Observed: false\n\n4 failed, 13 warnings, 14 passed, 50 skipped\nrun 'cmax audit -vv'\n@@ rc 0\n"
 
 
 def dcgm(**tests):
@@ -63,6 +85,7 @@ class Box(Machine):
         self.log, self.state_text, self.result, self.exec_rc, self.lost_on, self.scripts = tmp / "docker.log", "true", dict(RESULT), 0, None, []
         self.diag, self.diag_rc, self.diag_state = dcgm(memory="Pass", targeted_power="Pass", pulse_test="Skip"), 0, "true"
         self.aiperf = json.loads(json.dumps(AIPERF))
+        self.nvb, self.nccl, self.nccl_rc, self.cmax, self.burn_ends = nvb(), NCCL, 0, CMAX, "only-with-a-model-after-it"
         self.system, self.broken = system_log(), "nothing-is-broken"
         self.logs = "CUDA out of memory\n"
         self.grafana_rc, self.range_rc, self.range = 0, 0, lambda t: {"data": {"result": [{"metric": {"gpu": "0"}, "values": [[t, "40"], [t + 5, "71"]]}]}}
@@ -75,6 +98,8 @@ class Box(Machine):
         (self.bodies / "diag.json").write_text(self.diag)
         (self.bodies / "system").write_text(self.system)
         (self.bodies / "logs").write_text(self.logs)
+        (self.bodies / "nvb.json").write_text(self.nvb)
+        (self.bodies / "nccl.txt").write_text(self.nccl)
         (self.bodies / "range.json").write_text(json.dumps(self.range(int(time.time()))))
         (self.bodies / "aiperf.json").write_text(json.dumps(self.aiperf))
         (self.bodies / "result.json").write_text(json.dumps(self.result))
@@ -87,9 +112,12 @@ case "$*" in
   "ps -aq --filter label=labagent=metrics"*) echo oldm;;
   *DockerRootDir*) echo /;;
   "run -d"*SYSTEM_SECONDS*) : >"$BODIES/is_system";;
+  "run -d"*BURN_MINUTES*{self.burn_ends}*) : >"$BODIES/is_burn";;
   "run -d"*cloud-native/dcgm*) : >"$BODIES/is_diag";;
+  *plugins/cuda*/nvbandwidth*) cat "$BODIES/nvb.json";;
+  *all_reduce_perf*) cat "$BODIES/nccl.txt"; exit {self.nccl_rc};;
   "run -d"*{self.broken}*) echo 'no such model' >&2; exit 1;;
-  *"rm -f labagent-bench") rm -f "$BODIES/is_diag" "$BODIES/is_system";;
+  *"rm -f labagent-bench") rm -f "$BODIES/is_diag" "$BODIES/is_system" "$BODIES/is_burn";;
   *"cat /tmp/diag.rc") echo {self.diag_rc};;
   *"cat /tmp/diag.json") cat "$BODIES/diag.json";;
   info*) {info};;
@@ -97,7 +125,7 @@ case "$*" in
   "image inspect -f"*) echo 'vllm/vllm-openai@sha256:abc';;
   "image inspect"*) exit 1;;
   *--env-file*) cat >'{self.log}.env';;
-  inspect*) if [ -e "$BODIES/is_system" ]; then echo false; elif [ -e "$BODIES/is_diag" ]; then echo {self.diag_state}; else echo {self.state_text}; fi;;
+  inspect*) if [ -e "$BODIES/is_system" ] || [ -e "$BODIES/is_burn" ]; then echo false; elif [ -e "$BODIES/is_diag" ]; then echo {self.diag_state}; else echo {self.state_text}; fi;;
   logs*) if [ -e "$BODIES/is_system" ]; then cat "$BODIES/system"; else cat "$BODIES/logs"; fi;;
   *"run --name labagent-aiperf"*) [ {self.exec_rc} = 0 ] || echo 'client broke' >&2; exit {self.exec_rc};;
   "cp labagent-aiperf:"*) tar -cf - -C "$BODIES" aiperf.json;;
@@ -117,6 +145,8 @@ esac""")
                 box.scripts.append(stdin)
                 if box.lost_on and box.lost_on in (stdin or ""):
                     return 255, "", "Connection reset"
+                if "cmax.cli" in (stdin or ""):                 # not run here: it installs from PyPI
+                    return (0, box.cmax, "") if box.cmax else (1, "", "needs Python 3.10 or newer on the machine")
                 rc, out, err = inner.run(command, stdin, timeout)
                 return rc, out.replace("Welcome to Ubuntu!\n", "", 1), err
         return Runner()
@@ -128,6 +158,7 @@ def m(tmp_path, monkeypatch, shared_stub):  # noqa: F811
     for k in ("LABAGENT_SSH_KEY_FILE", "HF_TOKEN"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(host_cli.security, "fetch", lambda cache: None)            # no network in tests
+    monkeypatch.setattr(host_cli, "__version__", "0.4.8")                          # a released one: a report of any other is a draft
     monkeypatch.setattr(host_cli, "_my_keys", lambda given: ())
     return Box(tmp_path, shared_stub)
 
@@ -489,6 +520,56 @@ def test_what_a_system_log_means(log, status, why):
     assert got["status"] == status and why in got["summary"]
 
 
+def l4(**k):
+    """What a real L4 gave on 2026-12-29. The clock and power are made up."""
+    load = {"power_w": 72, "power_limit_w": 72, "clock_mhz": 900, "clock_max_mhz": 2040, "temperature_c": 60, "reasons": 4, **k}
+    return system_log(name="NVIDIA L4", memory_gb_s=230.2, tflops_32bit=11.5, tflops_bf16=60.9, under_load={"tflops_32bit": load, "tflops_bf16": dict(load)})
+
+
+def test_a_gpu_is_compared_with_nvidias_figures_and_the_power_limit_explains_a_low_one():
+    got = bench.read_system(l4())
+    spec = got["gpus"][0]["against_spec"]
+    assert got["status"] == "ok" and [spec[k]["pct"] for k in ("tflops_32bit", "tflops_bf16", "memory_gb_s")] == [38, 50, 77]
+    md, shown = "\n".join(report._system({**got, "use": "system"})), " ".join(report._against_spec(got["gpus"][0]))
+    assert "38% of 30.3" in md and "nvidia.com/en-us/data-center/l4/" in md and "900 of 2,040 MHz, 72 of 72 W" in shown and "Held back by: power limit" in shown
+    slow = bench.read_system(l4(reasons=0))
+    assert slow["status"] == "warn" and "slow GPU 0: 32-bit matrix math reaches 38%" in slow["summary"] and "bf16" not in slow["summary"]
+    hot = bench.read_system(l4(reasons=4 | 0x40))
+    assert hot["status"] == "warn" and "slowed by: hardware thermal limit" in hot["summary"]
+    other = bench.read_system(system_log(name="NVIDIA Something New"))
+    assert other["status"] == "ok" and "no confirmed NVIDIA figures for NVIDIA Something New" in report._against_spec(other["gpus"][0])[0]
+    assert report._against_spec({"gpu": 0}) == []                                           # a result from an older labagent
+
+
+def test_the_sampler_reads_what_nvidia_smi_says_during_the_load(tmp_path, monkeypatch):
+    """The function runs in the container. Here it gets an nvidia-smi that knows only the old name of the field."""
+    source = (Path(bench.__file__).with_name("system_test.py")).read_text(encoding="utf-8")
+    space = {"subprocess": __import__("subprocess"), "FAKE": 0}
+    for name in ("sh", "watched"):
+        exec(compile("def " + name + source.split("def " + name)[1].split("\n\n\n")[0], name, "exec"), space)
+    smi = tmp_path / "nvidia-smi"
+    smi.write_text("#!/bin/sh\ncase \"$*\" in *event_reasons*) exit 6;; *-lms*) while :; do echo '71.6, 72.00, 915, 2040, 58, 0x0000000000000004'; /bin/sleep 0.05; done;; *) echo 0;; esac\n")
+    smi.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    got, state = space["watched"](0, lambda: time.sleep(0.6) or 11.5)
+    assert got == 11.5 and state == {"power_w": 72, "power_limit_w": 72, "clock_mhz": 915, "clock_max_mhz": 2040, "temperature_c": 58, "reasons": 4}
+    smi.write_text("#!/bin/sh\nexit 1\n")
+    assert space["watched"](0, lambda: 3) == (3, {})
+    assert "--memory-scope=local" in source
+
+
+def test_smoke_gives_no_cost_and_an_unreleased_labagent_makes_a_draft(m, tmp_path):
+    rc, doc, out = go(m, tmp_path, "--profile", "smoke", "--price", "0.44", "--provider", "Example")
+    page = (out / "report.md").read_text()
+    assert all(r["usd_per_million_output_tokens"] is None for s in doc["steps"] for r in s.get("results", []))
+    assert "per 1M" not in page and "per million" not in page and "$0.44 per hour" in page and "pip install labagent==0.4.8" in page
+    doc["labagent"] = "0.4.9.dev0"
+    assert "unreleased" in report.page(doc)["draft_reason"] and "git+https://github.com/labagent-dev/labagent" in report.markdown(doc)
+    prof = profile.load("llm")
+    assert all(s["cost"] for s in prof["steps"] if s["use"] == "vllm")
+    assert profile.fingerprint(prof) == profile.fingerprint({**prof, "steps": [{**s, "cost": False} for s in prof["steps"]]})
+
+
 def seen(t, watts=298.0, celsius=70.0, limit=300.0, gpu=0):
     return {"gpu": gpu, "watts": watts, "celsius": celsius, "mhz": 1500.0, "reasons": 4, "t": t, "limit_watts": limit, "memory_celsius": None, "fan_pct": 60.0}
 
@@ -604,7 +685,7 @@ def test_a_very_slow_machine_is_still_a_measured_one():
 
 def test_metrics_are_recorded_next_to_the_burn_and_saved(m, tmp_path, capsys):
     m.state_text, m.logs = "false", burn_log()
-    rc, doc, out = go(m, tmp_path, "--profile", "burn", "--metrics")
+    rc, doc, out = go(m, tmp_path, "--profile", "burn")                   # by itself: the profile says so
     err, log = capsys.readouterr().err, m.log.read_text()
     assert rc == 0 and doc["metrics"]["status"] == "ok" and "127.0.0.1:3000:127.0.0.1:13000" in err
     rows = (out / "metrics.csv").read_text().splitlines()
@@ -612,6 +693,22 @@ def test_metrics_are_recorded_next_to_the_burn_and_saved(m, tmp_path, capsys):
     assert (out / "metrics.svg").read_text().startswith("<svg") and "Prometheus" in (out / "report.md").read_text()
     assert log.count("rm -f -v oldm") == 2 and log.index("create --name labagent-grafana") < log.index("cloud-native/dcgm") < log.index("query_range")
     assert " -p " not in log and "0.0.0.0" not in log                       # nothing is open to the network
+
+
+def test_the_profile_decides_about_metrics_and_a_flag_wins(m, tmp_path, capsys):
+    m.state_text, m.logs = "false", burn_log()
+    rc, doc, out = go(m, tmp_path, "--profile", "burn", "--no-metrics")
+    assert rc == 0 and "metrics" not in doc and doc["profile"]["metrics"] is False and "labagent-grafana" not in m.log.read_text()
+    assert [profile.load(n)["metrics"] for n in ("burn", "smoke", "llm", "smoke,burn,llm", "smoke,llm")] == [True, False, False, True, False]
+    for flags, there in ((["burn"], True), (["burn", "--no-metrics"], False), (["smoke"], False), (["smoke", "--metrics"], True)):
+        for command in (["audit"], ["host", "bench", "demo"]):
+            capsys.readouterr()
+            assert cli.main([*command, "--dry-run", "--profile", *flags]) == 0
+            assert ("labagent-grafana" in capsys.readouterr().out) is there, (command, flags)
+    own = tmp_path / "own.yaml"
+    own.write_text("name: own\nmetrics: sometimes\nsteps:\n  - {use: security}\n")
+    with pytest.raises(profile.ProfileError, match="true or false"):
+        profile.load(str(own))
 
 
 @pytest.mark.parametrize("what", ["grafana_rc", "range_rc"])
@@ -674,3 +771,133 @@ def test_a_driver_too_old_for_cuda_12_stops_before_the_download(m, tmp_path):
 def test_every_built_in_profile_uses_the_image_that_has_a_cuda_12_twin():
     for name in profile.names():
         assert {s["image"] for s in profile.load(name)["steps"] if s["use"] in ("vllm", "system", "burn")} <= {profile.VLLM_IMAGE}, name
+
+
+# ---- the official tools: nvbandwidth, NCCL tests, ClusterMAX, and the profile to publish ----
+
+CORE = ("--profile", "core", "--param", "vllm.concurrency=1", "--param", "vllm.repeats=1", "--param", "vllm.requests_per_user=1", "--no-metrics")
+
+
+def h100(m, n=1):
+    m.gpus, m.name, m.device, m.free_kb = n, "NVIDIA H100 80GB HBM3", "2330", 900 * 10 ** 6
+    m.burn_ends = ""
+    m.switches, m.fm = (4, "active") if n >= 8 else (0, "inactive")
+    m.row = "{i}, {name}, {driver}, 81559, 1, Enabled, 0, [N/A], 16, 16, 700.00, 0"
+    m.nvb, m.system = nvb(n), system_log(gpus=n)
+
+
+def test_core_runs_every_official_tool_and_says_what_it_compares_with(m, tmp_path, capsys):
+    h100(m)
+    m.aiperf["good_request_fraction"] = {"unit": "ratio", "avg": 0.975}
+    m.logs = burn_log()
+    rc, doc, out = go(m, tmp_path, *CORE)
+    assert rc == 0, doc["error"]
+    by = {s["use"]: s for s in doc["steps"]}
+    assert [s["use"] for s in doc["steps"]] == ["security", "cmax", "diag", "nvbandwidth", "nccl", "system", "burn", "vllm", "vllm"]
+    assert by["nccl"]["status"] == "skip" and by["diag"]["level"] == 3 and by["nvbandwidth"]["gpus"][0]["to_gpu_gb_s"] == 27.0
+    assert doc["compare_id"] == f"1x-h100-80gb-hbm3-700w-ecc-{doc['test_id']}"
+    assert by["vllm"]["results"][0]["good_pct"] == 97.5
+    line = next(l for l in m.log.read_text().splitlines() if "run --name labagent-aiperf" in l)
+    assert "--goodput time_to_first_token:2000 inter_token_latency:100" in line and "--warmup-request-count 2" in line
+    md, shown = (out / "report.md").read_text(), capsys.readouterr().out
+    assert "97.5%" in md and "not a ClusterMAX rating" in md and "nvbandwidth" in md and doc["compare_id"] in md and "NVIDIA nvbandwidth" in shown
+    private = out / "clustermax.txt"
+    assert private.read_text() == CMAX and private.stat().st_mode & 0o77 == 0
+    for public in ("report.md", "result.json"):
+        assert "software.perf" not in (out / public).read_text() and "13 warnings" not in (out / public).read_text()
+
+
+def test_eight_gpus_get_the_nccl_test_and_a_failure_there_stops_the_run(m, tmp_path):
+    h100(m, 8)
+    m.logs = burn_log(gpus=8)
+    rc, doc, out = go(m, tmp_path, *CORE)
+    assert rc == 0, doc["error"]
+    n = next(s for s in doc["steps"] if s["use"] == "nccl")
+    assert (n["best_bus_gb_s"], n["test_version"], n["nccl"], n["gpu_count"]) == (390.5, "2.17.8", "2.29.2", 8)
+    assert "-g 8 -b 1M -e 4G -f 2 -c 1" in m.log.read_text() and "390.5" in (out / "report.md").read_text().replace("391", "390.5")
+    assert next(s for s in doc["steps"] if s["use"] == "nvbandwidth")["pairs"][0]["pairs"] == 56
+    shutil.rmtree(out)
+    m.nccl = NCCL.replace("390.50       0", "390.50       3")
+    rc, doc, _ = go(m, tmp_path, *CORE)
+    assert rc == 1 and "3 wrong values" in doc["error"]
+
+
+@pytest.mark.parametrize("rc, out, status", [(0, NCCL, "ok"), (1, NCCL, "fail"), (0, "no lines", "fail")])
+def test_what_an_nccl_log_means(rc, out, status):
+    assert bench.read_nccl(rc, out)["status"] == status
+
+
+@pytest.mark.parametrize("out, status, why", [
+    (nvb(), "ok", "every test passed"), (nvb(status="Failed"), "fail", "did not pass"), (nvb(status="Waived"), "fail", "did not pass"), ("nothing", "fail", "no readable"),
+    (nvb(2), "ok", "every"), ('{"nvbandwidth": {"testcases": []}}', "fail", "did not pass")])
+def test_what_an_nvbandwidth_result_means(out, status, why):
+    got = bench.read_nvbandwidth(out)
+    assert got["status"] == status and why in got["summary"]
+
+
+def test_a_slow_pair_of_gpus_is_a_warning():
+    doc = json.loads(nvb(4))
+    doc["nvbandwidth"]["testcases"][-2]["bandwidth_matrix"][0][1] = "60.0"
+    got = bench.read_nvbandwidth(json.dumps(doc))
+    assert got["status"] == "warn" and got["pairs"][0]["slowest_gb_s"] == 60.0
+
+
+def test_an_older_driver_gets_the_cuda_12_nvbandwidth_and_no_nccl(m, tmp_path):
+    h100(m, 2)
+    m.driver, m.logs = "570.124.06", burn_log(gpus=2)
+    rc, doc, _ = go(m, tmp_path, *CORE)
+    assert rc == 0, doc["error"]
+    assert "plugins/cuda12/nvbandwidth" in m.log.read_text() and "CUDA 13" in next(s for s in doc["steps"] if s["use"] == "nccl")["summary"]
+
+
+def test_a_clustermax_audit_that_cannot_run_does_not_stop_the_test(m, tmp_path):
+    h100(m)
+    m.cmax, m.logs = "", burn_log()
+    rc, doc, out = go(m, tmp_path, *CORE)
+    assert rc == 0 and doc["steps"][1]["status"] == "unknown" and not (out / "clustermax.txt").exists()
+
+
+def test_only_the_same_card_power_limit_ecc_and_test_compare():
+    one = {"name": "NVIDIA H100 80GB HBM3", "power_limit_w": 700, "ecc": "Enabled"}
+    key = lambda *g, t="abc": bench.compare_key({"gpus": list(g)}, t)      # noqa: E731
+    assert len({key(one), key(one, one), key({**one, "power_limit_w": 500}), key({**one, "ecc": "Disabled"}), key({**one, "name": "NVIDIA H100 PCIe"}), key(one, t="x")}) == 6
+    assert key(one, {**one, "power_limit_w": 500}) is None and key() is None
+
+
+def test_corrected_errors_and_pcie_replays_during_the_test_are_a_warning():
+    b = bench.Bench(profile.load("smoke"), None, print)
+    host = lambda **k: {"checks": [{"id": "xid", "status": "ok", "summary": ""}], "facts": {"gpus": [{"ecc_errors": 0, "ecc_corrected": 1, "pcie_replays": 0, **k}]}}      # noqa: E731
+    assert b._after(host(), host())["status"] == "ok"
+    got = b._after(host(), host(ecc_corrected=4, pcie_replays=2))
+    assert got["status"] == "warn" and "3 corrected memory errors" in got["summary"] and "2 PCIe replays" in got["summary"]
+
+
+def test_a_website_that_refuses_says_nothing_about_the_machine():
+    lines = lambda why: system_log(drop=("network",), more=[{"test": "network", "hugging_face_mbit_s": 3000, "not_measured": [f"download_mbit_s: {why}"]}])      # noqa: E731
+    got = bench.read_system(lines("HTTP Error 429: Too Many Requests"))
+    assert got["status"] == "ok" and "refused, so not measured: download" in got["summary"]
+    assert bench.read_system(lines("timed out"))["status"] == "warn"
+
+
+@pytest.mark.parametrize("params, why", [(["nccl.max_bytes=lots"], "512M"), (["cmax.version=1;id"], "PyPI"), (["nvbandwidth.image=-v"], "not usable"),
+                                         (["vllm.client=vllm"], "AIPerf"), (["vllm.goodput={ttft_ms: 1}"], "tpot_ms")])
+def test_bad_settings_of_the_official_tools_are_refused(params, why):
+    with pytest.raises(profile.ProfileError, match=why):
+        profile.load("core", params=params)
+
+
+def test_persistence_mode_that_is_off_is_a_warning_and_a_real_failure_stays_one():
+    """As on a real L4: DCGM fails its software test and ends with code 226, although every hardware test passed."""
+    doc = json.loads(dcgm(software="Fail", memory="Pass"))
+    tests = doc["DCGM Diagnostic"]["test_categories"][0]["tests"]
+    tests[0]["results"][0]["warnings"][0]["error_id"] = 29
+    got = bench.read_diag(226, json.dumps(doc))
+    assert got["status"] == "warn" and got["tests"]["software"] == "warn" and "persistence mode is off" in got["summary"]
+    tests[0]["results"][0]["warnings"].append({"warning": "bad", "error_id": 1})
+    assert bench.read_diag(226, json.dumps(doc))["status"] == "fail"
+    assert bench.read_diag(226, dcgm(software="Fail", memory="Pass"))["status"] == "fail"
+
+
+def test_nvbandwidth_that_dcgm_leaves_out_by_default_is_not_blamed_on_the_gpu():
+    got = bench.read_diag(0, dcgm(memory="Pass", nvbandwidth="Skip", pulse_test="Skip"))
+    assert got["tests"]["nvbandwidth"] == "off" and got["summary"].endswith("Not run on this GPU: pulse_test")

@@ -63,9 +63,14 @@ def cpu():
 
 
 def memory():
-    out = {}
-    for way in ("read", "write"):       # 64 MB for each thread, so the CPU's cache cannot hold it
-        text = sh("sysbench", "memory", "--memory-block-size=64M", "--memory-total-size=1000T", f"--memory-oper={way}", f"--threads={os.cpu_count() or 1}", f"--time={SECONDS}", "run")
+    out, threads = {}, os.cpu_count() or 1
+    try:
+        room = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 4 // threads // 2 ** 20
+    except (ValueError, OSError):
+        room = 64
+    block = max(1, min(64, room))
+    for way in ("read", "write"):       # scope=local: every thread has its own 64 MB. By default all share one block, which the CPU's cache can hold
+        text = sh("sysbench", "memory", f"--memory-block-size={block}M", "--memory-scope=local", "--memory-total-size=1000T", f"--memory-oper={way}", f"--threads={threads}", f"--time={SECONDS}", "run")
         out[way + "_gb_s"] = round(number(r"\(([\d.]+) MiB/sec\)", text) * 2 ** 20 / 1e9, 1)
     return out
 
@@ -129,13 +134,16 @@ def fetch(requests):
 
 
 def network():
-    waits = []
-    for _ in range(6):
-        t = time.monotonic()
-        urllib.request.urlopen(urllib.request.Request(CLOUDFLARE + "/__down?bytes=0", headers=AGENT), timeout=20).read()
-        waits.append(time.monotonic() - t)
+    waits, out = [], {}
+    try:
+        for _ in range(6):
+            t = time.monotonic()
+            urllib.request.urlopen(urllib.request.Request(CLOUDFLARE + "/__down?bytes=0", headers=AGENT), timeout=20).read()
+            waits.append(time.monotonic() - t)
+        out["https_request_ms"] = round(sorted(waits)[len(waits) // 2] * 1000)
+    except OSError as e:
+        out["not_measured"] = [f"https_request: {str(e)[:120]}"]
     body, part = bytes(8 * 10 ** 6), 64 * 10 ** 6
-    out = {"https_request_ms": round(sorted(waits)[len(waits) // 2] * 1000)}
     jobs = {"download_mbit_s": lambda n: urllib.request.Request(CLOUDFLARE + "/__down?bytes=50000000", headers=AGENT),
             "upload_mbit_s": lambda n: urllib.request.Request(CLOUDFLARE + "/__up", data=body, headers={**AGENT, "Content-Type": "application/octet-stream"}),
             "hugging_face_mbit_s": lambda n: urllib.request.Request(MODEL, headers={**AGENT, "Range": f"bytes={n % 23 * part}-{(n % 23 + 1) * part - 1}"})}
@@ -173,6 +181,42 @@ def rate(sync, work, amount, seconds=2.0):
     return amount * n / (time.monotonic() - t)
 
 
+def watched(i, work):
+    """What `work` returns, and the power, clock and reasons for a lower clock while it ran. {} when nvidia-smi does not say."""
+    if FAKE:
+        return work(), {}
+    rows = []
+    for field in ("clocks_event_reasons.active", "clocks_throttle_reasons.active"):         # renamed in driver 535
+        ask = ["nvidia-smi", "-i", str(i), f"--query-gpu=power.draw,power.limit,clocks.sm,clocks.max.sm,temperature.gpu,{field}", "--format=csv,noheader,nounits"]
+        try:
+            sh(*ask, timeout=20)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            continue
+        p = subprocess.Popen([*ask, "-lms", "250"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+        try:
+            got = work()
+        finally:
+            p.terminate()
+            text = p.communicate()[0]
+        for line in text.splitlines():
+            w = [x.strip() for x in line.split(",")]
+            try:
+                rows.append([float(x) for x in w[:5]] + [int(w[5], 16)])
+            except (ValueError, IndexError):
+                pass
+        break
+    else:
+        return work(), {}
+    rows = rows[len(rows) // 3:]                    # the first readings are from before the load
+    if not rows:
+        return got, {}
+    mid = lambda k: sorted(r[k] for r in rows)[len(rows) // 2]      # noqa: E731
+    reasons = 0
+    for r in rows:
+        reasons |= r[5]
+    return got, {"power_w": round(mid(0)), "power_limit_w": round(mid(1)), "clock_mhz": round(mid(2)), "clock_max_mhz": round(mid(3)), "temperature_c": round(mid(4)), "reasons": reasons}
+
+
 def gpu(i):
     import torch
     dev = torch.device("cpu") if FAKE else torch.device("cuda", i)
@@ -183,11 +227,14 @@ def gpu(i):
     out = {"gpu": i, "to_gpu_gb_s": rate(sync, lambda: a.copy_(host, non_blocking=True), n / 1e9), "from_gpu_gb_s": rate(sync, lambda: host.copy_(a, non_blocking=True), n / 1e9),
            "memory_gb_s": rate(sync, lambda: b.copy_(a), 2 * n / 1e9)}                 # a copy reads and writes
     del a, b
+    state = {}
     for name, kind in (("tflops_32bit", torch.float32), ("tflops_bf16", torch.bfloat16)):
         x, y = (torch.randn(SIZE, SIZE, device=dev, dtype=kind) for _ in range(2))
         z = torch.empty(SIZE, SIZE, device=dev, dtype=kind)
-        out[name] = rate(sync, lambda: torch.matmul(x, y, out=z), 2 * SIZE ** 3 / 1e12)
+        out[name], state[name] = watched(i, lambda: rate(sync, lambda: torch.matmul(x, y, out=z), 2 * SIZE ** 3 / 1e12, 5.0))
     out = {k: v if k == "gpu" else round(v, 1) for k, v in out.items()}
+    out["under_load"] = {k: v for k, v in state.items() if v}
+    out["name"] = "" if FAKE else torch.cuda.get_device_name(i)
     if not FAKE:
         w = sh("nvidia-smi", "-i", str(i), "--query-gpu=pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader").split(",")
         try:
