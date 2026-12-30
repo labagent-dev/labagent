@@ -37,7 +37,8 @@ REGIONS = {"IN1": ("india-chennai-01", "https://backendc.jarvislabs.net"),
 DEFAULT_REGION = "IN2"
 VENDOR = "jarvislabs"
 REGION_NAME = "IN, India"                   # the country first, so area_of() files it under asia-pacific
-VM_DISK_GB = 100                            # the SDK refuses less for a VM
+VM_DISK_GB = 200                            # the SDK refuses less than 100, and 100 leaves 86 free: too little for the images and models of a full benchmark
+DISK_USD_GB_HOUR = 0.00014                  # on top of the GPU price (jarvislabs.ai/pricing, read 2026-12-30)
 NAME_MAX = 40                               # JarvisLabs: 1 to 40 letters, digits, spaces, - and _
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
 VRAM_GB = {"H200": 141, "H100": 80, "A100-80GB": 80, "A100": 40, "L4": 24, "A30": 24, "RTX-PRO6000": 96}
@@ -265,7 +266,8 @@ class JarvislabsProvider(Provider):
         if not self.ssh_keys():
             raise ComputeError("a JarvisLabs VM needs an SSH key in the account: run labagent ssh-key add --cloud jarvislabs --name labagent")
         best = offers[0]
-        return {"hourly_cents": round(best.hourly_usd * 100), "os_options": [], "gpu_type": best.gpu_type, "instance_type": best.instance_type, "region": best.region}
+        return {"hourly_cents": round(best.hourly_usd * 100), "os_options": [], "gpu_type": best.gpu_type, "instance_type": best.instance_type, "region": best.region,
+                "disk_gb": VM_DISK_GB, "disk_usd_hour": round(VM_DISK_GB * DISK_USD_GB_HOUR, 4)}
 
     def find(self, name: str, tag: str) -> Optional[Host]:
         """JarvisLabs has no tags: the exact name labagent gave the VM (labagent-<instance>) is the match. `tag` is not stored there."""

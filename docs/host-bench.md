@@ -8,7 +8,7 @@ labagent audit demo --profile smoke                      # what is this machine?
 labagent audit demo --profile security                   # only the security part of smoke, about a minute
 labagent audit demo --profile burn                       # about an hour: does it stay healthy at its rated power?
 labagent audit demo --profile llm                        # how fast does it serve language models?
-labagent audit demo --profile core --provider "Example Cloud"   # 3 to 5 hours: the run to publish, with the official tools
+labagent audit demo --profile core,inference --provider "Example Cloud"   # about 2 hours: the run to publish, with the official tools
 labagent audit demo --profile b200-burn                  # a full 8x B200 node: acceptance test, about 4 hours
 labagent audit demo --profile b200-node --provider "Example Cloud"   # a full 8x B200 node: the run to publish
 labagent audit demo --profile smoke,burn,llm --provider "Example Cloud"   # all three, one report
@@ -174,11 +174,15 @@ An old version is normal on a rented machine, so it is not a failure. Results ar
 
 `core` measures one machine with the official tools, for a public comparison of one card across clouds.
 
-It runs the ClusterMAX audit, DCGM level 3, nvbandwidth, NCCL (two GPUs or more), STREAM, HPL, 15 minutes at rated power, the CPU, RAM, disk and network tests, and the models of the card, each on one GPU.
+It runs every part once, in about 90 minutes: the ClusterMAX audit, DCGM level 2, nvbandwidth, STREAM, NCCL (two GPUs or more), HPL, the CPU, RAM, disk and network tests, and then an hour at rated power. DCGM levels 3 and 4 stress the same parts again, so they are left to `burn`.
+
+`inference` measures the models of the card, each on one GPU, three times per load, in 30 to 40 minutes. It sends few requests for each user to stay short, so read the median and not p95 or p99. `--profile core,inference` runs both on one machine and gives one report.
+
+HPL's own trial runs of its parts are off (`HPL_CUSOLVER_MP_TESTS=0`, NVIDIA's switch). They are not in the score, and on an L4 they had not finished after several minutes.
 
 - **HPL is 64-bit math.** It loads an A100, H100, H200 or B200 fully. An L4, A10, L40S, A6000 or RTX PRO 6000 is built with little 64-bit math, so there its number is low by design and the power test is the real load.
 - **What compares.** The report has a comparison id: the exact card, how many, their power limit, ECC and the test id. Compare results only when it is the same. One machine is one sample: test more than one before you write about a cloud.
-- **The load** has the shape SemiAnalysis uses in InferenceX: 8,192 tokens in and 1,024 out, 10 requests and 2 warm-ups for each user. Their lengths vary from 80% to 100% and their models are other ones, so do not put these numbers next to theirs.
+- **The load** `document` has the lengths SemiAnalysis uses in InferenceX: 8,192 tokens in and 1,024 out. They send 10 requests and 2 warm-ups for each user, `inference` sends 1 and 1 (at least 2 requests). Their lengths vary from 80% to 100% and their models are other ones, so do not put these numbers next to theirs.
 - **Fast enough** is the share of requests that kept to the time limits of MLPerf Inference: 2,000 ms and 100 ms per token for the 8B model (from Llama 3.1 8B), 3,000 and 80 ms for gpt-oss-120b, 2,000 and 80 ms for DeepSeek-R1. The limits come from MLPerf, the test does not: **this is not an MLPerf result**.
 - **ClusterMAX's audit** runs on the machine as your login user, from a temporary folder that is removed. Its list is in `clustermax.txt`, readable only by you. Many of its checks are about clusters. It is not a ClusterMAX rating, and SemiAnalysis's performance tests are not public.
 - With a driver before R580 there is no NCCL, STREAM or HPL, and vLLM is an older version with another test id.
@@ -256,6 +260,21 @@ The folder (`--output`, default `~/.labagent/bench-results/PROFILE-TIME`) holds 
 
 `report.md` and `result.json` hold no address, serial number or GPU UUID. `report.md` starts with YAML front matter (`title`, `description`, `slug`, `date`, `gpu`, `provider`, `test_id` and more). `draft: true` with a `draft_reason` means it is not ready to publish: the run failed, had fewer than 3 repeats, names no `--provider`, used a step that has not been verified on real hardware yet, or was made with an unreleased labagent. **Read `raw/` and the output of your own `shell` steps before you publish them**: DCGM and your scripts may print such things.
 
+## Results are saved after every step
+
+While a test runs, its folder holds `unfinished.json` and what each tool printed so far (`raw/`). A lost connection or a closed laptop costs the step that was running, not the ones before it. At the end `result.json` and `report.md` take its place.
+
+## Launch time, cost, and a database of every result
+
+For a machine that labagent rented, the result also holds where it was rented, the price, the seconds from the request to the first login, and what the test cost. Each step has its own length (`seconds`, of which `pull_seconds` went into downloading its image). `labagent delete` adds the whole rental to `~/.labagent/rentals/`: its length, the cost by the hourly price (`estimated_usd`), and on Shadeform the cloud's own figure (`billed_usd`). These are estimates before tax, and the invoice decides. The files hold no address, key or machine id.
+
+```bash
+python scripts/bench_db.py        # in a copy of the repository: makes ~/.labagent/bench.db from all results and rentals
+sqlite3 ~/.labagent/bench.db "SELECT place, provider, value FROM ranking WHERE metric = 'output_tok_s' AND workload = 'chat' AND users = 8"
+```
+
+`ranking` compares only runs with the same comparison id, and leaves out every draft. `ranking_all` shows the drafts too. The JSON files are the source: the database can be deleted and built again. Findings of the security check and the ClusterMAX audit are never in it.
+
 ## What has been proven on real hardware
 
 A test with a made-up machine shows that labagent starts the right command and reads the answer. It does not show that a benchmark works. This is where each part stands:
@@ -264,7 +283,7 @@ A test with a made-up machine shows that labagent starts the right command and r
 |---|---|
 | DCGM levels 2, 3 and 4, nvbandwidth, AIPerf, vLLM (CUDA 13), sysbench, fio, metrics | Ran on rented machines with one GPU (RTX A6000, A100 80GB, L4) in December 2026 |
 | Reading NCCL's results for 8 GPUs | Checked against raw logs of two real 8x B200 nodes that MIT published. labagent has not run it on such a node itself |
-| Reading HPL and STREAM | Checked against raw logs of a real H100 that the Kempner Institute published. labagent has not run them itself |
-| `power`, `stream`, `hpl`, `nccl` with several GPUs, both B200 profiles, DeepSeek-R1, the CUDA 12 images on an old driver | **Not run on real hardware by labagent yet** |
+| `stream`, `hpl` | The exact commands ran by hand on a rented L4 on 2026-12-30: 264 GB/s, and 0.411 TFLOPS with the answer checked. The readers were checked against that output and against raw logs of an H100 that the Kempner Institute published. A full run by labagent has not been read line by line yet |
+| `power`, `nccl` with several GPUs, both B200 profiles, DeepSeek-R1, the CUDA 12 images on an old driver | **Not run on real hardware by labagent yet** |
 
-A report with a step of the last row is marked `draft: true` and names it. That stays until somebody has run it and read the result line by line.
+A report with `power`, `stream`, `hpl` or `nccl` over several GPUs is marked `draft: true` and names the step. That stays until somebody has run it and read the result line by line.

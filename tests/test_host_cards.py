@@ -28,7 +28,7 @@ def test_every_group_of_cards_gets_a_load_that_fits(group):
     gb, v = SMALLEST[group["up_to_gb"]], group["vars"]
     assert v["models"] and all(fits(s, gb) for s in v["models"] if s["needs"]["vram_gb"] <= gb)
     assert any(s["needs"]["vram_gb"] <= gb for s in v["models"])
-    assert v["stream_elements"] * 24 < gb * 0.9e9 and v["hpl_gb"] * 1.0737 < gb * 0.9
+    assert v["stream_elements"] * 64 < gb * 0.85e9 and (v["hpl_gb"] + 7) * 1.0737 < gb * 0.93
 
 
 @pytest.mark.parametrize("card", profile.card_names())
@@ -73,9 +73,10 @@ def test_a_profile_of_your_own_can_use_vars_when_and_loop(tmp_path):
 def test_hpl_reads_real_logs_and_a_speed_without_a_checked_answer_is_a_failure():
     one, four = HPL, (DATA / "hpl-h100-4gpu.txt").read_text()
     got = bench.read_hpl(0, one * 3, 3)
-    assert got["status"] == "ok" and (got["tflops"], got["runs"][0]["n"], got["runs"][0]["seconds"], got["spread_pct"]) == (42.1, 92160, 12.4, 0.0)
+    assert got["status"] == "ok" and (got["tflops"], got["runs"][0]["n"], got["runs"][0]["seconds"], got["spread_pct"]) == (42.08, 92160, 12.4, 0.0)
     got = bench.read_hpl(0, four, 1)
     assert (got["tflops"], got["tflops_per_gpu"], got["runs"][0]["p"], got["runs"][0]["q"]) == (168.4, 42.1, 2, 2)
+    assert bench.read_hpl(0, one.replace("4.208e+04", "4.111e+02"), 1)["tflops"] == 0.4111      # an L4 (measured 2026-12-30): one decimal would hide the difference between two of them
     wrong = bench.read_hpl(0, one * 2 + one.replace("PASSED", "FAILED"), 3)
     assert wrong["status"] == "fail" and "wrong answer" in wrong["summary"] and "tflops" not in wrong
     for rc, text in ((1, one * 3), (0, one * 2), (0, one.replace("PASSED", "") * 3), (0, one.replace("4.208e+04", "nan") * 3), (0, "")):

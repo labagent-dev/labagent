@@ -156,7 +156,7 @@ A profile runs a test. It downloads containers and puts load on the machine, so 
 
 Every setting: labagent host bench --help
 """
-SHOWN = ("smoke", "burn", "llm", "core", "b200-node", "b200-burn")
+SHOWN = ("smoke", "burn", "llm", "core", "inference", "b200-node", "b200-burn")
 
 
 def audit_help() -> str:
@@ -286,6 +286,15 @@ def _price(target: str) -> Optional[float]:
     return cents / 100 if isinstance(cents, (int, float)) and cents > 0 else None
 
 
+def _rental(target: str) -> Optional[Dict[str, Any]]:
+    """Where, for how much and how fast this machine was rented, when labagent rented it."""
+    from .. import instances, kinds, rentals
+    from ..engine import load_state
+    entry = instances.get(target) if "@" not in target else None
+    kind_id = instances.kind_of(entry) if entry else None
+    return rentals.of_state(load_state(kinds.get(kind_id).store, target), entry.get("params") or {}) if entry and kind_id else None
+
+
 def _again(args) -> Optional[str]:
     """The command that repeats this test elsewhere, for the report. None for a profile file: a reader does not have it."""
     if args.profile not in profile.names():
@@ -358,6 +367,7 @@ def _stay_awake() -> None:
 
 def run_bench(args, ssh=None, **clock) -> int:
     """0 everything ran and passed, 1 something failed (what was measured is still written), 2 could not start."""
+    from .. import rentals
     say = lambda m: print(m, file=sys.stderr, flush=True)       # noqa: E731
     try:
         if args.port is not None and not 0 < args.port < 65536:
@@ -397,15 +407,28 @@ def run_bench(args, ssh=None, **clock) -> int:
     def fit(facts: Dict[str, Any]) -> Dict[str, Any]:
         return {**profile.load(args.profile, args.model, args.param, facts), "metrics": prof["metrics"]}
 
+    def keep(doc: Dict[str, Any]) -> None:
+        """What is done so far, after every step. A full disk is no reason to stop the test."""
+        try:
+            (folder / "unfinished.json").write_text(json.dumps({"started_at": now.isoformat(timespec="seconds"), "provider": args.provider, **doc}, indent=2), encoding="utf-8")
+            for name, body in b.raw.items():
+                if not name.startswith("metrics."):
+                    (folder / "raw" / name).write_text(body, encoding="utf-8")
+        except OSError as e:
+            say(f"  warning: could not save the result so far: {e}")
+
     b = bench.Bench(prof, remote, say, price, args.force, os.environ.get("HF_TOKEN", ""), minimums=lambda: security.fetch(state_dir().parent / "minimum-versions.json"), my_keys=_my_keys(args.key),
-                    watch=(lambda: say(_tunnel(runner))) if prof["metrics"] else None, fit=fit, **clock)
+                    watch=(lambda: say(_tunnel(runner))) if prof["metrics"] else None, fit=fit, save=keep, **clock)
     doc = {"schema": "labagent.host-bench/1", "labagent": __version__, "started_at": now.isoformat(timespec="seconds"), "provider": args.provider,
-           "price_usd_hour": price, "test_id": profile.fingerprint(prof), "profile": prof, "reproduce": _again(args), **b.play()}
+           "price_usd_hour": price, "rental": _rental(args.target), "test_id": profile.fingerprint(prof), "profile": prof, "reproduce": _again(args), **b.play()}
     doc["compare_id"] = bench.compare_key((doc.get("host") or {}).get("facts") or {}, doc["test_id"])
     doc["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    doc["duration_seconds"] = rentals.between(doc["started_at"], doc["finished_at"])
+    doc["test_usd"] = rentals.cost(doc["rental"] or {"usd_hour": price}, doc["duration_seconds"])
     md = report.markdown(doc)
     (folder / "result.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
     (folder / "report.md").write_text(md, encoding="utf-8")
+    (folder / "unfinished.json").unlink(missing_ok=True)
     for name, body in b.raw.items():
         (folder / name if name.startswith("metrics.") else folder / "raw" / name).write_text(body, encoding="utf-8")
     for name, body in b.private.items():

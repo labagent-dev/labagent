@@ -67,7 +67,8 @@ def start_script(docker: str) -> str:
            "GF_AUTH_DISABLE_LOGIN_FORM": "true", "GF_AUTH_BASIC_ENABLED": "false", "GF_ANALYTICS_REPORTING_ENABLED": "false", "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
            "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false", "GF_PATHS_PROVISIONING": "/labagent/provisioning",
            "GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH": "/labagent/dashboards/gpu.json"}
-    create = [f"{docker} create --name {_box('exporter')} {common} --gpus all {IMAGES['exporter']} -f /labagent/counters.csv -a 127.0.0.1:{p['exporter']} -c {EVERY_S * 1000}",
+    # The image asks to watch MIG devices, and NVIDIA's Container Toolkit 1.16 refuses that to a container without extra rights (seen on Scaleway, 2026-12-30)
+    create = [f"{docker} create --name {_box('exporter')} {common} --gpus all -e NVIDIA_MIG_MONITOR_DEVICES= {IMAGES['exporter']} -f /labagent/counters.csv -a 127.0.0.1:{p['exporter']} -c {EVERY_S * 1000}",
               f"{docker} create --name {_box('prometheus')} {common} {IMAGES['prometheus']} --config.file=/labagent/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=127.0.0.1:{p['prometheus']}",
               f"{docker} create --name {_box('grafana')} {common} {' '.join(f'-e {k}={v}' for k, v in env.items())} {IMAGES['grafana']}"]
     boxes = " ".join(_box(n) for n in IMAGES)

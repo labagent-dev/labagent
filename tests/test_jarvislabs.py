@@ -100,7 +100,7 @@ def test_offers_cheapest_first_per_gpu_price_times_count():
     assert [(o.instance_type, o.kind, o.region, o.hourly_usd) for o in offers] == [
         ("RTX-PRO6000", "container", "IN1", 1.39), ("H100", "container", "IN2", 2.69), ("H100", "vm", "IN2", 2.99)]     # L4 has no free GPU, A30 no price, EU is gone
     h = offers[-1]
-    assert (h.vendor, h.gpu_type, h.vram_gb, h.vcpus, h.memory_gb, h.storage_gb, h.area) == ("jarvislabs", "H100", 80, 16, 200, 100, "asia-pacific")
+    assert (h.vendor, h.gpu_type, h.vram_gb, h.vcpus, h.memory_gb, h.storage_gb, h.area) == ("jarvislabs", "H100", 80, 16, 200, 200, "asia-pacific")
     eight = prov().offers(OfferQuery(instance_type="H100x8", kind="vm"))
     assert [(o.instance_type, o.num_gpus, o.hourly_usd) for o in eight] == [("H100x8", 8, 23.92)]
     assert prov().offers(OfferQuery(gpu_type="H100", num_gpus=9)) == []
@@ -138,10 +138,10 @@ def test_create_wait_find_delete():
     p = prov(fake)
     spec = HostSpec(name="labagent-a-very-long-instance-name-that-is-over-forty", instance_type="H100")
     info = p.validate(spec)
-    assert info == {"hourly_cents": 299, "os_options": [], "gpu_type": "H100", "instance_type": "H100", "region": "IN2"}
+    assert info == {"hourly_cents": 299, "os_options": [], "disk_gb": 200, "disk_usd_hour": 0.028, "gpu_type": "H100", "instance_type": "H100", "region": "IN2"}
     hid = p.create(spec)
     method, base, path, _, body = next(c for c in fake.calls if c[2] == "templates/vm/create")
-    assert base == NOIDA and body["gpu_type"] == "H100" and body["num_gpus"] == 1 and body["hdd"] == 100 and body["region"] == "india-noida-01"
+    assert base == NOIDA and body["gpu_type"] == "H100" and body["num_gpus"] == 1 and body["hdd"] == 200 and body["region"] == "india-noida-01"
     assert body["name"] == spec.name[:40] and body["is_spot"] is False
     assert p.get(hid).status == "pending"                   # not listed yet, but this process made it
     assert JarvislabsProvider(http=fake).get(hid).status == "pending"      # now listed: Creating

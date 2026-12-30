@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .. import rentals
 from ..engine import Kind, Context, StepError, Param, Step, save_state, state_dir
 from ..compute import keys as keyfiles, providers
 from ..compute.providers import GONE, Host, HostSpec
@@ -520,7 +521,8 @@ class GpuNotebooks(Kind):
         if self._jupyter(ctx) and ctx.params.get("mode") == "shared":
             ctx.log(f"  warning: shared mode. {ctx.params['labs']} labs will share each GPU's memory with NO isolation: one lab can use it all "
                     "and make the others fail with out-of-memory errors")
-        return {"cloud": self._cloud(ctx), "host_name": spec.name, "hourly_cents": info["hourly_cents"], "auto_delete": bool(prov.auto_delete),
+        return {"cloud": self._cloud(ctx), "host_name": spec.name, "hourly_cents": info["hourly_cents"], **{k: info[k] for k in ("disk_gb", "disk_usd_hour") if info.get(k)},
+                **({"os_image": info["os_options"][0]} if len(info.get("os_options") or []) == 1 else {}), "auto_delete": bool(prov.auto_delete),
                 **key_facts, **picked}
 
     def _host_ready(self, ctx: Context) -> bool:
@@ -538,7 +540,9 @@ class GpuNotebooks(Kind):
         if h is None or h.status in GONE:
             h = prov.find(spec.name, host_tag(ctx.name))        # a previous run may have created it and died before saving
             if h is None:
+                ctx.state["launch"] = {"requested_at": rentals.now(), "poll_seconds": POLL_S}
                 hid = prov.create(spec)
+                ctx.state["launch"]["accepted_at"] = rentals.now()
                 expires = (datetime.now(timezone.utc) + timedelta(hours=spec.hours)).strftime("%Y-%m-%d %H:%M UTC")
                 ctx.state["host_id"] = hid
                 ctx.state["expires_utc"] = expires
@@ -548,6 +552,7 @@ class GpuNotebooks(Kind):
             else:
                 ctx.log(f"  adopting the existing VM {h.id}")
         h = self._wait_active(ctx, prov, h.id)
+        self._reached(ctx, "active_at", h.id)
         return {"host_id": h.id, "ip": h.ip, "ssh_user": h.ssh_user, "ssh_port": h.ssh_port, "expires_utc": expires}
 
     def _elsewhere(self, ctx: Context, prov) -> str:
@@ -565,6 +570,14 @@ class GpuNotebooks(Kind):
         if others:
             text += ". Try another: " + "; ".join(f"--param vendor={o.vendor} --param region={o.region} (${o.hourly_usd:.2f}/h)" for o in others)
         return text
+
+    @staticmethod
+    def _reached(ctx: Context, what: str, host_id: Any = None) -> None:
+        """Note when the launch got this far, once. A machine that was found and not created here has no start time, so it gets none."""
+        launch = ctx.state.get("launch") or {}
+        if launch.get("requested_at") and not launch.get(what):
+            launch[what] = rentals.now()
+            rentals.save(rentals.of_state({"host_id": host_id, **ctx.state}, ctx.params))
 
     def _wait_active(self, ctx: Context, prov, host_id: str) -> Host:
         sleep = ctx.services.get("sleep", time.sleep)
@@ -590,6 +603,7 @@ class GpuNotebooks(Kind):
         while True:                                         # the VM is "active" a little before sshd answers
             rc, _, err = runner.run("true", timeout=60)
             if rc == 0:
+                self._reached(ctx, "ssh_at")
                 return
             if clock() > deadline:
                 raise StepError("cannot log in to the VM over ssh. Is ssh_key_file the private half of ssh_key_id "
@@ -606,6 +620,8 @@ class GpuNotebooks(Kind):
         names = [l.strip() for l in (out or "").splitlines() if l.strip()] if rc == 0 else []
         if not names:
             ctx.log("  warning: nvidia-smi gave no GPU list over ssh. The VM may still be loading its driver, or its image has none")
+        ctx.state.update(gpu=names[0] if names else "", gpu_count=len(names))
+        rentals.save(rentals.of_state(ctx.state, ctx.params))
         return {"app": "none", "gpu": names[0] if names else "", "gpu_count": len(names)}
 
     def _report_ssh(self, ctx: Context):
@@ -870,7 +886,8 @@ class GpuNotebooks(Kind):
     def _release(self, ctx: Context) -> Optional[str]:
         """Delete the VM this launch created (by saved id, else by exact name and our tag) and the lab files that belonged to it. Returns the id.
         With cloud=auto and no saved cloud (a new machine, a lost state), look for the VM by name in every cloud that has a key."""
-        hid = ctx.state.get("host_id")
+        bill: Dict[str, Any] = {}
+        hid, rental = ctx.state.get("host_id"), rentals.of_state(ctx.state, ctx.params)
         if self._cloud(ctx) == "auto":
             hid = self._delete_anywhere(ctx)
         else:
@@ -881,13 +898,25 @@ class GpuNotebooks(Kind):
             if not hid:
                 ctx.log("  no VM to delete")
             else:
+                bill = self._bill(prov, hid) if rental else {}
                 prov.delete(hid)
                 ctx.log(f"  deleted {hid} (billing stops once the cloud shows it as deleting)")
         if hid:
+            done = rentals.save(rental, deleted_at=rentals.now(), **bill)
+            if done and done.get("estimated_usd") is not None:
+                ctx.log(f"  rented for {done['rented_seconds'] / 3600:.2f} h, about ${done['estimated_usd']:.2f} by the hourly price (your bill decides)")
             _known_hosts(ctx.name, hid).unlink(missing_ok=True)
         credentials_path(ctx.name).unlink(missing_ok=True)      # those tokens belong to a VM that no longer exists
         login_path(ctx.name).unlink(missing_ok=True)
         return hid
+
+    @staticmethod
+    def _bill(prov, host_id: str) -> Dict[str, Any]:
+        """What the cloud itself says the machine cost so far, where it says so. Never stops a delete."""
+        try:
+            return prov.billing(host_id) if hasattr(prov, "billing") else {}
+        except Exception:                                        # noqa: BLE001
+            return {}
 
     def _delete_anywhere(self, ctx: Context) -> Optional[str]:
         """The cloud is not known: it is the one that lists a VM with this exact name and our tag. Only that VM is deleted."""
