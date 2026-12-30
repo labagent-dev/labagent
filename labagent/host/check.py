@@ -82,9 +82,15 @@ def facts_of(sections: Dict[str, Tuple[int, str]]) -> Dict[str, Any]:
     gpus = []
     for line in smi_text.splitlines() if smi_rc == 0 else []:
         w = [x.strip() for x in line.split(",")]
-        if len(w) == 10 and w[0].isdigit():
+        if len(w) >= 10 and w[0].isdigit():
             gpus.append({"index": int(w[0]), "name": w[1], "driver": w[2], "memory_mib": _int(w[3]), "used_mib": _int(w[4]), "ecc": w[5],
                          "ecc_errors": _int(w[6]), "mig": w[7], "pcie_width": _int(w[8]), "pcie_width_max": _int(w[9])})
+            if len(w) >= 12:
+                gpus[-1].update(power_limit_w=_int(w[10].split(".")[0]), ecc_corrected=_int(w[11]))
+    replays = get("replays")[1].split()
+    if len(replays) == len(gpus):
+        for g, n in zip(gpus, replays):
+            g["pcie_replays"] = _int(n)
     version = m.get("version", "")
     licence = m.get("license", "")
     flavour = ("open" if "Open Kernel Module" in version else "proprietary") if version else ("open" if "GPL" in licence else "proprietary" if licence else "")

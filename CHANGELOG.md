@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New profile `core`, the run to publish: SemiAnalysis's ClusterMAX audit, NVIDIA DCGM level 3, NVIDIA nvbandwidth, NVIDIA's NCCL test, the burn-in, and two models measured by NVIDIA AIPerf.
+  New steps for your own profile: `nvbandwidth`, `nccl`, `cmax`. New in `vllm`: `goodput` (share of requests within a time limit) and `warmups_per_user`.
+- Every result has a comparison id: the exact card, number of GPUs, power limit, ECC and test. Only results with the same one compare.
+- New corrected memory errors and PCIe replays during a test are a warning.
+- Fix: `burn` stopped at once on a machine whose persistence mode is off, because DCGM fails its software check for that. Now it is a warning: every hardware test still has to pass.
+- Fix: a test website that answers "too many requests" no longer makes the machine's result a warning.
+- `smoke` compares each GPU with NVIDIA's own peak figures and shows the clock, power and what held it back during the matrix math. Under half of the peak without being at the power limit is a warning.
+- Fix: the RAM speed of `smoke` could be the speed of the CPU's cache, because all threads shared one 64 MB block. Now each has its own. **Do not compare RAM numbers from 0.4.7 with new ones.** The test id of `smoke` changed.
+- Fix: the command in `report.md` names the exact labagent version. A report made with an unreleased version is a draft.
+- `smoke` no longer gives a cost per token: its runs take seconds. `cost: false` does the same in your own profile.
+- The `burn` profile records temperature, power, clock and memory by itself, live in Grafana, and saves `metrics.csv` and `metrics.svg`. The first run downloads about 1 GB more.
+  `--no-metrics` turns it off. In your own profile file: `metrics: true`. The test id does not change.
 - Test results go to `~/.labagent/bench-results/`, not into the folder you happen to be in. `--output` still names another place.
 - Removed the last of the RAG lab: its dev container, and the messages for the old `rag`, `dataset`, `bootstrap-path` and `ask` commands.
 - Six short commands: `offers [GPU]`, `create FILE`, `list [NAME]`, `audit [TARGET]`, `delete NAME`, `mcp`. Each gives its whole answer without more flags: `list` shows the ssh command,

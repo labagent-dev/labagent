@@ -17,4 +17,5 @@ steps:
     workloads:
       - {name: short, input_tokens: 256, output_tokens: 64}
     concurrency: [1, 8]
+    cost: false             # each run takes seconds: enough to see that it works, not for a price per token
     repeats: 3
