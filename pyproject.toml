@@ -27,10 +27,10 @@ classifiers = [
   "Topic :: Software Development :: Build Tools",
   "Topic :: System :: Systems Administration",
 ]
-dependencies = ["cryptography>=42", "pyyaml>=6"]
+dependencies = ["cryptography>=49", "pyyaml>=6"]  # older cryptography has known vulnerabilities
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "build>=1.2", "twine>=5"]
+dev = ["pytest>=9.0.3; python_version >= '3.10'", "pytest>=8; python_version < '3.10'", "build>=1.2", "twine>=5"]
 
 [project.urls]
 Homepage = "https://labagent.dev"
