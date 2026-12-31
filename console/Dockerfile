@@ -12,7 +12,8 @@ FROM ${NODE_IMAGE} AS web
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 COPY console/package.json console/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+# No install scripts: better-sqlite3 ships its Linux binary, but npm would still try to compile it, and this image has no compiler.
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
 COPY console/ ./
 RUN npm run build && rm -rf .next/cache
 

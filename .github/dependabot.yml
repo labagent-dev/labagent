@@ -15,3 +15,5 @@ updates:
   - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
+    # labagent is installed next to other packages and supports Python 3.9: raise a minimum only when the newest release is outside the range.
+    versioning-strategy: increase-if-necessary
