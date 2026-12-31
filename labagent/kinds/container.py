@@ -22,7 +22,7 @@ from ..compute import providers
 
 STORE_ID = "gpu-notebooks-container"
 JUPYTER_PORT = 8888
-KEEP = ("app", "cloud", "instance_type", "vendor", "region", "location", "max_price", "os", "ssh_key_id", "ssh_key_file", "keep_on_failure", "hours", "show_passwords")
+KEEP = ("app", "cloud", "instance_type", "vendor", "region", "location", "max_price", "os", "ssh_key_id", "ssh_key_file", "keep_on_failure", "hours", "show_passwords", "disk_gb")
 REACHABLE = (200, 301, 302, 303, 401, 403)          # the page, a redirect to its login, or "log in first": Jupyter answered. 5xx and None: not yet
 
 
@@ -32,7 +32,7 @@ def _params() -> List[Param]:
         if p.name not in KEEP:
             continue
         if p.name == "app":
-            out.append(Param("app", "jupyter", "A container instance is the cloud's own JupyterLab, so this is always jupyter. For a plain GPU machine use a vm cloud"))
+            out.append(Param("app", "jupyter", "jupyter (the default): the cloud's own JupyterLab. none: the image in `os` with an ssh login only, for labagent audit (runpod)"))
         elif p.name == "cloud":
             out.append(Param("cloud", "runpod", "Whose API to call. Only clouds that start their own JupyterLab on a container they create: runpod, nebius-devlab (nebius means this one here). auto picks among those"))
         elif p.name == "os":
@@ -50,7 +50,7 @@ class GpuNotebooksContainer(GpuNotebooks):
     platforms = ("runpod", "nebius-devlab")
     skip_containers = False
     params = _params()
-    output_keys = ("cloud", "host_name", "host_id", "vendor", "region", "ip", "ssh_user", "ssh_port", "hourly_cents", "expires_utc", "gpu", "url",
+    output_keys = ("cloud", "host_name", "host_id", "vendor", "region", "ip", "ssh_user", "ssh_port", "hourly_cents", "expires_utc", "gpu", "url", "app", "ssh_command",
                    "credentials_file", "public_ok", "ssh_key_id", "ssh_key_name", "ssh_key_fingerprint", "ssh_key_verified", "auto_delete")
 
     def outputs(self, state):
@@ -78,14 +78,17 @@ class GpuNotebooksContainer(GpuNotebooks):
 
     def _spec(self, ctx: Context):
         spec = super()._spec(ctx)
+        if not self._jupyter(ctx):
+            return spec
         spec.jupyter_password = self._password(ctx)
         spec.ports = [JUPYTER_PORT]
         return spec
 
     def _check_lab_params(self, ctx: Context) -> int:
         p = ctx.params
-        if str(p.get("app") or "jupyter") != "jupyter":
-            raise StepError("a container instance is the cloud's own JupyterLab, so app must be jupyter. For a plain GPU machine with ssh, use a vm cloud "
+        app = str(p.get("app") or "jupyter")
+        if app != "jupyter" and (app != "none" or self._cloud(ctx) != "runpod"):
+            raise StepError("a container instance is the cloud's own JupyterLab, so app must be jupyter (on runpod also none: an ssh login only). For a VM use a vm cloud "
                             "(shadeform, lambda, nebius, aws, azure, gcp)")
         if p["location"] and p["location"] not in providers.LOCATIONS:
             raise StepError(f"location must be one of: {', '.join(providers.LOCATIONS)}")
@@ -103,6 +106,10 @@ class GpuNotebooksContainer(GpuNotebooks):
             raise StepError(f"cloud {cloud} cannot start its own JupyterLab on a machine it creates, so a container instance cannot use it. "
                             f"Clouds that can: {', '.join(self.platforms)} (nebius means nebius-devlab here). For VMs (lambda, nebius, shadeform, jarvislabs, aws, azure, gcp) use --kind vm")
         return 1
+
+    @staticmethod
+    def _jupyter(ctx: Context) -> bool:
+        return str(ctx.params.get("app") or "jupyter") == "jupyter"
 
     def _auto_clouds(self, searching: bool = False):
         return self.platforms
@@ -122,6 +129,8 @@ class GpuNotebooksContainer(GpuNotebooks):
 
     # ---- launch ----
     def deploy_steps(self, ctx: Context) -> List[Step]:
+        if not self._jupyter(ctx):
+            return super().deploy_steps(ctx)
         return [Step("preflight", "Check the offer and the ssh key (nothing is rented)", self._preflight, check=lambda c: bool(c.state.get("host_id"))),
                 Step("host", "Create the GPU machine with its own JupyterLab and wait until it is active", self._host, check=self._host_ready),
                 Step("url", "Work out the JupyterLab URL and wait until it answers", self._url),

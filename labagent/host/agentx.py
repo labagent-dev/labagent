@@ -22,6 +22,7 @@ DATASETS = {"semianalysis_cc_traces_weka_062126": "semianalysisai/cc-traces-weka
             "semianalysis_cc_traces_weka_062126_256k": "semianalysisai/cc-traces-weka-062126-256k"}
 FULL_MINUTES = 60               # InferenceX publishes runs of an hour. Its own short mode is 20 minutes with one warm-up request for each user
 MIN_MINUTES = 15                # AgentX calls anything shorter not valid
+SHORTEST = 44048                # tokens of the shortest recorded session, as AgentX itself says (2026-12-30)
 MAX_FAILED = 0.10               # InferenceX's own limit
 CPU_BUSY_PCT = 80               # above this the load generator, on the same machine, may be what limits the result
 DEFAULTS: Dict[str, Any] = {"revision": "", "gpus": "all", "args": {}, "env": {}, "router": True, "dataset": "semianalysis_cc_traces_weka_062126", "harness": HARNESS, "max_context": 0,
@@ -48,6 +49,8 @@ def check(s: Dict[str, Any], error, count, needs, name, ref) -> None:
         count("agentx", "gpus", s["gpus"])
     count("agentx", "start_timeout_min", s["start_timeout_min"])
     count("agentx", "max_context", s["max_context"], 0)
+    if 0 < s["max_context"] < SHORTEST:
+        raise error(f"agentx.max_context: AgentX leaves out longer sessions, it does not cut them, and the shortest one needs {SHORTEST:,} tokens. Use a model with a longer context")
     for k in ("router", "cost"):
         if not isinstance(s[k], bool):
             raise error(f"agentx.{k} is true or false")
@@ -124,6 +127,9 @@ fi
 
 # ---- the download in the background ----------------------------------------------------------------------------------------------------------
 
+CACHE = "labagent-vllm"         # what vLLM compiled and tuned for this GPU. Without it every start of DeepSeek tuned for 10 minutes again. The first start is still a cold one
+
+
 def fetch_script(images: List[str], models: List[Dict[str, Any]], docker: str) -> str:
     """Goes on without us, also when the connection drops. HF_TOKEN, if there is one, is in the environment and goes through a pipe: never on a command line or the disk."""
     lines = ["d=" + DIR, 'end() { echo "$1" >"$d/rc.new"; mv "$d/rc.new" "$d/rc"; exit "$1"; }']
@@ -195,7 +201,7 @@ def serve_script(step: Dict[str, Any], docker: str, gpus: int, flags, args: Dict
     env = "".join(f"-e {k}={quote(str(v))} " for k, v in step["env"].items())
     pre, stdin = ('printf \'HF_TOKEN=%s\\n\' "$HF_TOKEN" | ', " --env-file /dev/stdin") if token else ("", "")
     return (f"{pre}{docker} run -d --name {SERVER} --label labagent=bench {metrics.PUBLISH} --gpus {quote(device)} --ipc=host --ulimit memlock=-1 --ulimit nofile=1048576{stdin} -e NVIDIA_DISABLE_REQUIRE=1 {env}"
-            f"-e HF_HOME=/hf -v {quote(step['cache'])}:/hf --entrypoint vllm {quote(step['image'])} {' '.join(quote(w) for w in words)}\n")
+            f"-e HF_HOME=/hf -v {quote(step['cache'])}:/hf -v {CACHE}:/root/.cache --entrypoint vllm {quote(step['image'])} {' '.join(quote(w) for w in words)}\n")
 
 
 def ranks(step: Dict[str, Any], args: Dict[str, Any]) -> int:
@@ -227,15 +233,16 @@ def eval_command(step: Dict[str, Any]) -> List[str]:
     """GSM8K with EleutherAI's lm-evaluation-harness, as InferenceX does for its accuracy check."""
     a = step["accuracy"]
     model = f"model={step['model']},base_url=http://127.0.0.1:8000/v1/chat/completions,num_concurrent={a['users']},max_retries=5,timeout=1800,tokenized_requests=False,eos_string=</s>"
-    return ["lm_eval", "--model", "local-chat-completions", "--apply_chat_template", "--tasks", "gsm8k", "--limit", str(a["questions"]), "--output_path", "/tmp/out",
+    return ["lm_eval", "--model", "local-chat-completions", "--apply_chat_template", "--tasks", "/tmp/gsm8k.yaml", "--limit", str(a["questions"]), "--output_path", "/tmp/out",
             "--model_args", model, "--gen_kwargs", "max_tokens=16384,temperature=0"]
 
 
 def run_script(step: Dict[str, Any], docker: str, image: str, command: List[str]) -> str:
     """Detached: an hour of load must survive a dropped connection."""
     code = Path(__file__).with_name("agentx_run.py").read_text(encoding="utf-8")
+    task = f"-e TASK={quote(Path(__file__).with_name('gsm8k.yaml').read_text(encoding='utf-8'))} " if command[0] == "lm_eval" else ""
     return (f"{docker} rm -f {CLIENT} >/dev/null 2>&1\n{docker} run -d --name {CLIENT} --label labagent=bench --network container:{SERVER} --gpus all -e NVIDIA_DRIVER_CAPABILITIES=utility --ulimit nofile=1048576 "
-            f"-e HF_HOME=/hf -e OPENAI_API_KEY=none -v {quote(step['cache'])}:/hf -e METRICS=http://127.0.0.1:8000/metrics -e RUN={quote(json.dumps(command))} {image} python3 -c {quote(code)}\n")
+            f"-e HF_HOME=/hf -e OPENAI_API_KEY=none -v {quote(step['cache'])}:/hf -e METRICS=http://127.0.0.1:8000/metrics {task}-e RUN={quote(json.dumps(command))} {image} python3 -c {quote(code)}\n")
 
 
 def state_script(docker: str) -> str:
@@ -271,7 +278,13 @@ def failed(point: Dict[str, Any], why: str) -> Dict[str, Any]:
     return {"client": "agentx", "workload": "coding-agents", "concurrency": point["users"], "minutes": point["minutes"], "repeats": 1, **EMPTY, "failed_requests": 0, "status": "fail", "note": why}
 
 
-def row(step: Dict[str, Any], point: Dict[str, Any], got: Dict[str, Any], gpus: int, start_seconds: int, price: Optional[float]) -> Dict[str, Any]:
+def reason(log: str) -> str:
+    """The last error AgentX names itself, without where in its code it is."""
+    found = re.findall(r"^.*\bERROR\b.*?\b(\w+Error: .+?)(?: \(\w+\.py:\d+\))?$", log, re.M)
+    return found[-1][:400] if found else ""
+
+
+def row(step: Dict[str, Any], point: Dict[str, Any], got: Dict[str, Any], gpus: int, start_seconds: int, price: Optional[float], log: str = "") -> Dict[str, Any]:
     """One line of the result. The names are those of the vllm step, so the database can hold both."""
     done, bad = got.get("requests") or 0, got.get("failed") or 0
     out_s, in_s = got.get("output_tok_s") or 0, got.get("input_tok_s") or 0
@@ -293,7 +306,7 @@ def row(step: Dict[str, Any], point: Dict[str, Any], got: Dict[str, Any], gpus: 
                 r["break_even_pct"] = round(price / r["sales_usd_hour"] * 100)
     why = []
     if got.get("exit_code"):
-        why.append(f"AgentX ended with exit code {got['exit_code']}")
+        why.append(f"AgentX ended with exit code {got['exit_code']}" + (f": {reason(log)}" if reason(log) else ""))
     if not out_s:
         why.append("no request was completed")
     if bad and bad / (done + bad) > MAX_FAILED:

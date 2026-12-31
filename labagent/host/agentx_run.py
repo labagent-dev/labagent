@@ -122,6 +122,8 @@ def summarize(lines, samples):
 def main():
     command, out = json.loads(os.environ["RUN"]), Path("/tmp/out")
     out.mkdir(exist_ok=True)
+    if os.environ.get("TASK"):
+        Path("/tmp/gsm8k.yaml").write_text(os.environ["TASK"], encoding="utf-8")
     samples, stop = [], threading.Event()
 
     def watch():

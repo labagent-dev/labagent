@@ -52,7 +52,7 @@ include = ["labagent*"]
 version = { attr = "labagent.__version__" }
 
 [tool.setuptools.package-data]
-labagent = ["kinds/*.sh", "host/*.sh", "host/profiles/*.yaml", "host/cards/*.yaml"]
+labagent = ["kinds/*.sh", "host/*.sh", "host/*.yaml", "host/profiles/*.yaml", "host/cards/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

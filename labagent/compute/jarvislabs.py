@@ -269,8 +269,21 @@ class JarvislabsProvider(Provider):
         if disk < 100:
             raise ComputeError("disk_gb is 100 or more on jarvislabs")
         best = offers[0]
-        return {"hourly_cents": round(best.hourly_usd * 100), "os_options": [], "gpu_type": best.gpu_type, "instance_type": best.instance_type, "region": best.region,
+        if spec.spot:
+            each, free = self._spot(best)
+            if not each or free < best.num_gpus:
+                raise ComputeError(f"JarvisLabs has no spot price for {best.instance_type} in {best.region}" if not each else
+                                   f"only {free} spot GPUs are free for {best.instance_type} in {best.region}. Without `spot` it is ${best.hourly_usd:.2f}/h")
+            best.hourly_usd = round(each * best.num_gpus, 2)
+        return {**({"spot": True} if spec.spot else {}), "hourly_cents": round(best.hourly_usd * 100), "os_options": [], "gpu_type": best.gpu_type, "instance_type": best.instance_type, "region": best.region,
                 "disk_gb": disk, "disk_usd_hour": round(disk * DISK_USD_GB_HOUR, 4)}
+
+    def _spot(self, offer: Offer) -> Tuple[float, int]:
+        """(dollars for one GPU and hour, how many are free now)."""
+        for g in (self._call("GET", "misc/server_meta") or {}).get("server_meta") or []:
+            if family_of(str(g.get("gpu_type") or "")) == offer.gpu_type and g.get("workload_type") == "vm" and region_code(g.get("region")) == offer.region:
+                return float(g.get("spot_price") or 0), int(g.get("spot_num_free_devices") or 0)
+        return 0.0, 0
 
     def find(self, name: str, tag: str) -> Optional[Host]:
         """JarvisLabs has no tags: the exact name labagent gave the VM (labagent-<instance>) is the match. `tag` is not stored there."""
@@ -286,7 +299,7 @@ class JarvislabsProvider(Provider):
         gpu = re.sub(r"(?i)x\d+$", "", info["instance_type"])
         count = int(re.search(r"(?i)x(\d+)$", info["instance_type"]).group(1)) if re.search(r"(?i)x\d+$", info["instance_type"]) else 1
         region = info["region"]
-        body = {"gpu_type": gpu, "num_gpus": count, "hdd": info["disk_gb"], "region": REGIONS[region][0], "name": self._name(spec.name), "is_spot": False,
+        body = {"gpu_type": gpu, "num_gpus": count, "hdd": info["disk_gb"], "region": REGIONS[region][0], "name": self._name(spec.name), "is_spot": spec.spot,
                 "duration": "hour", "disk_type": "ssd", "http_ports": ",".join(str(int(p)) for p in spec.ports), "script_id": None, "script_args": "",
                 "fs_id": None, "arguments": ""}
         try:
