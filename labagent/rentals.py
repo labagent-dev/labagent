@@ -41,7 +41,7 @@ def of_state(state: Dict[str, Any], params: Dict[str, Any]) -> Optional[Dict[str
     cents = state.get("hourly_cents")
     out = {"id": rental_id(cloud, hid), "cloud": cloud, "vendor": params.get("vendor") or state.get("vendor") or cloud,
            "region": params.get("region") or state.get("region"), "instance_type": params.get("instance_type"), "os_image": params.get("os") or state.get("os") or state.get("os_image"),
-           "gpu": state.get("gpu"), "gpu_count": state.get("gpu_count"), "disk_gb": state.get("disk_gb"),
+           "gpu": state.get("gpu"), "gpu_count": state.get("gpu_count"), "disk_gb": state.get("disk_gb"), "spot": bool(state.get("spot")),
            "usd_hour": cents / 100 if isinstance(cents, (int, float)) else None, "disk_usd_hour": state.get("disk_usd_hour") or 0,
            **{k: launch.get(k) for k in ("requested_at", "accepted_at", "active_at", "ssh_at", "poll_seconds")},
            "launch_seconds": {"accepted": between(launch["requested_at"], launch.get("accepted_at")), "active": between(launch["requested_at"], launch.get("active_at")),

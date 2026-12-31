@@ -29,6 +29,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ComputeError
@@ -39,6 +40,9 @@ SSH_USER = "root"
 DEFAULT_IMAGE = "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404"     # the image in RunPod's own create-a-pod example
 DISK_GB = 50
 TAG_ENV = "LABAGENT_TAGS"
+# RunPod's documented start command for an image without an ssh server (docs.runpod.io/pods/configuration/use-ssh, read 2026-12-30)
+START_SSH = ("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server; mkdir -p ~/.ssh; chmod 700 ~/.ssh; echo \"$PUBLIC_KEY\" >> ~/.ssh/authorized_keys; "
+             "chmod 600 ~/.ssh/authorized_keys; service ssh start; sleep infinity")
 VENDORS = {"SECURE": "runpod-secure", "COMMUNITY": "runpod-community"}
 GONE = ("deleting", "deleted")
 # Data center ids start with the country: "US-KS-2", "EU-RO-1", "CA-MTL-1", "AP-JP-1", "EUR-IS-1", "OC-AU-1".
@@ -273,6 +277,14 @@ class RunpodProvider(Provider):
             body["startJupyter"] = True
             if "8888/http" not in ports:
                 ports.append("8888/http")
+        elif spec.os_image and not spec.os_image.startswith("runpod/"):      # any other image: it has no ssh server and would start its own program
+            env["LABAGENT_IMAGE"] = spec.os_image                  # the bench asks the pod which image it is
+            stop = datetime.now(timezone.utc) + timedelta(hours=spec.hours)
+            body.update(entrypoint=["bash", "-c"], cmd=[START_SSH], stopAt=f"{stop:%Y-%m-%dT%H:%M:%SZ}")
+            if "cu13" in spec.os_image:
+                body["gpu"]["minCudaVersion"] = "13.0"             # a host with an older driver cannot run it
+        if spec.disk_gb:
+            body["disk"] = spec.disk_gb
         body["ports"] = ports
         if spec.region:
             body["dataCenterIds"] = [spec.region]

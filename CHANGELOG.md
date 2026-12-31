@@ -8,12 +8,18 @@
 - `--metrics` comes with the dashboards of NVIDIA, vLLM (three) and Node Exporter Full, and records 21 readings per GPU instead of 6: also tensor cores, memory and PCIe traffic, NVLink, slowdowns, memory errors and energy.
   `metrics.csv` has a column for each. While a model runs, Prometheus also reads the vLLM server.
   labagent opens the ssh tunnel to Grafana itself and prints the address. It picks a free port, so several tests can run at once.
-- JarvisLabs: `disk_gb` in a launch file sets the size of the disk (200 GB if you leave it out).
+- JarvisLabs: `disk_gb` in a launch file sets the size of the disk (200 GB if you leave it out). `spot: true` rents a spot VM.
+- RunPod: `labagent audit` runs vLLM, AgentX and the accuracy check in a rented container, which has no Docker (`labagent/host/pod.py`). GPU readings come from `nvidia-smi`. DCGM, HPL, STREAM and
+  NCCL need more than a container may do and are listed as not run. Launch file: `app: none`, `os:` the vLLM image of the profile, `disk_gb`. RunPod stops the pod after `hours`, and `labagent delete` removes it. Not tried on a real pod yet.
+- AgentX: a new server keeps what vLLM compiled and tuned before. On 8x B200 that is about 10 of the 15 minutes a start took.
+- The accuracy check uses the GSM8K task of InferenceX. The one of lm-eval cuts off models that think before they answer.
 - Results say how long the launch took (request to first login), how long each step took, and what the test cost. `labagent delete` records the length and cost of the whole rental in `~/.labagent/rentals/`.
 - `scripts/bench_db.py` turns every result and rental into one SQLite database with a ranking per metric, between runs with the same comparison id only.
 - JarvisLabs machines get a 200 GB disk instead of 100 GB (about $0.03 per hour): the full benchmark did not fit.
 - Fixed: `--metrics` did not start on machines with NVIDIA Container Toolkit 1.16.
 - Fixed, found on the first real L4: STREAM and HPL ran out of GPU memory. STREAM allocates eight arrays, not three, and HPL takes about 7 GiB on top of its matrix. The sizes for every card are corrected.
+- Fixed: two false warnings on a healthy 8x B200: nvbandwidth's sum of both directions was read as a third speed, and a short NCCL test was held against results at 16 GiB.
+- Fixed: HPL hung on a JarvisLabs VM while it looked for a network it does not need. STREAM and HPL now run without one.
 - Fixed: HPL was rounded to one decimal, too coarse to compare two small cards.
 - `core` runs every part once and takes about 90 minutes instead of 3 to 5 hours. The models moved to the new profile `inference`: `--profile core,inference` gives one report.
 - The result so far is saved after every step, so a lost connection does not cost the steps before it.

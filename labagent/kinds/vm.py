@@ -153,6 +153,7 @@ class GpuNotebooks(Kind):
                           "the VM, which terminates it. lambda, nebius and azure have no such setting: there it only sets the planned end shown in the report, "
                           "and you must run delete"),
         Param("disk_gb", 0, "jarvislabs only, which rents the disk apart ($0.00014 for a GB and hour): size of the VM's disk. 0 = 200. A large model needs more, e.g. 1000"),
+        Param("spot", False, "jarvislabs only: a spot VM, about half the price. JarvisLabs may pause it with 60 seconds of notice. For tests that can be run again, never for a class"),
         Param("mode", "mig", "mig: split each GPU into hardware-isolated MIG slices, one JupyterLab per slice (H100, H200, A100). "
                              "whole: no split, ONE JupyterLab that sees every GPU of the VM. "
                              "shared: several labs share the whole GPU with no isolation, for GPUs without MIG such as the RTX 5090 (needs labs). Only with app=jupyter"),
@@ -197,12 +198,18 @@ class GpuNotebooks(Kind):
             disk = int(p.get("disk_gb") or 0)
         except (TypeError, ValueError):
             raise StepError("disk_gb must be a whole number of GB")
-        if disk and self._cloud(ctx) != "jarvislabs":
-            raise StepError("disk_gb works on jarvislabs only: on the other clouds the disk comes with the machine")
+        if disk and self._cloud(ctx) not in ("jarvislabs", "runpod"):
+            raise StepError("disk_gb works on jarvislabs and runpod only: on the other clouds the disk comes with the machine")
+        word = str(p.get("spot") or False).lower()             # a launch file and --param both give text
+        if word not in ("true", "false"):
+            raise StepError("spot is true or false")
+        spot = word == "true"
+        if spot and self._cloud(ctx) != "jarvislabs":
+            raise StepError("spot works on jarvislabs only")
         st = ctx.state                                  # a machine picked by `location` is remembered, so a rerun asks for the same one
         return HostSpec(name=host_name(ctx.name), instance_type=str(p["instance_type"]), vendor=p["vendor"] or st.get("vendor"),
                         region=p["region"] or st.get("region"), os_image=p["os"] or st.get("os"), ssh_key_id=p["ssh_key_id"] or st.get("ssh_key_id"), hours=hours,
-                        tags=["labagent", host_tag(ctx.name)], ssh_public_key=st.get("ssh_public_key"), disk_gb=disk)
+                        tags=["labagent", host_tag(ctx.name)], ssh_public_key=st.get("ssh_public_key"), disk_gb=disk, spot=spot)
 
     @staticmethod
     def _jupyter(ctx: Context) -> bool:
@@ -524,11 +531,11 @@ class GpuNotebooks(Kind):
         ending = (f"deleted by the cloud after {spec.hours} h" if prov.auto_delete else
                   f"NOT deleted by {self._cloud(ctx)} (it has no such setting): it bills until you run `labagent delete {ctx.name}`")
         ctx.log(f"  {self._cloud(ctx)}: {spec.instance_type} from {spec.vendor or self._cloud(ctx)} in {spec.region} at ${info['hourly_cents'] / 100:.2f}/h, "
-                + ending)
+                + ("a spot VM the cloud may pause with 60 seconds of notice, " if info.get("spot") else "") + ending)
         if self._jupyter(ctx) and ctx.params.get("mode") == "shared":
             ctx.log(f"  warning: shared mode. {ctx.params['labs']} labs will share each GPU's memory with NO isolation: one lab can use it all "
                     "and make the others fail with out-of-memory errors")
-        return {"cloud": self._cloud(ctx), "host_name": spec.name, "hourly_cents": info["hourly_cents"], **{k: info[k] for k in ("disk_gb", "disk_usd_hour") if info.get(k)},
+        return {"cloud": self._cloud(ctx), "host_name": spec.name, "hourly_cents": info["hourly_cents"], **{k: info[k] for k in ("disk_gb", "disk_usd_hour", "spot") if info.get(k)},
                 **({"os_image": info["os_options"][0]} if len(info.get("os_options") or []) == 1 else {}), "auto_delete": bool(prov.auto_delete),
                 **key_facts, **picked}
 

@@ -133,6 +133,23 @@ def test_ssh_keys_list_and_add_once():
         p.add_ssh_key("x", "nonsense")
 
 
+def test_a_spot_vm_has_the_spot_price_and_needs_free_spot_gpus(monkeypatch):
+    fake = FakeJarvis()
+    p = prov(fake)
+    spec = HostSpec(name="a", instance_type="H100x8", spot=True)
+    with pytest.raises(providers.ComputeError, match="no spot price"):
+        p.validate(spec)
+    monkeypatch.setitem(META[0], "spot_price", 1.49)
+    monkeypatch.setitem(META[0], "spot_num_free_devices", 7)
+    with pytest.raises(providers.ComputeError, match="only 7 spot GPUs"):
+        p.validate(spec)
+    monkeypatch.setitem(META[0], "spot_num_free_devices", 8)
+    info = p.validate(spec)
+    assert (info["hourly_cents"], info["spot"]) == (1192, True)
+    p.create(spec)
+    assert next(c for c in fake.calls if c[2] == "templates/vm/create")[4]["is_spot"] is True
+
+
 def test_a_big_model_gets_a_big_disk_and_its_price():
     fake = FakeJarvis()
     p = prov(fake)
@@ -191,3 +208,13 @@ def test_the_next_step_hint_skips_containers_it_cannot_launch():
     hint = text.split("Next,")[1]
     assert "--gpu H100" in hint and "region=IN2" in hint and "os=<image>" not in hint and "ssh_key_id" not in hint
     assert JarvislabsProvider.launch_containers is False and providers.Provider.launch_containers is True
+
+
+@pytest.mark.parametrize("given, wanted", [("True", True), ("true", True), (True, True), ("false", False), (None, False)])
+def test_spot_works_from_a_launch_file(given, wanted):
+    """A launch file and --param both give text, which stopped the first real spot launch (2026-12-30)."""
+    from types import SimpleNamespace
+    from labagent import kinds
+    kind = kinds.get("vm")
+    params = kind.resolve({"cloud": "jarvislabs", "instance_type": "B200x8", **({} if given is None else {"spot": given})})
+    assert kind._spec(SimpleNamespace(name="a", params=params, state={})).spot is wanted

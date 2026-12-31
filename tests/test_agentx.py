@@ -1,9 +1,11 @@
 """AgentX on a whole machine, and the download in the background. No machine and no network: `run` answers like one."""
 import json
+import shlex
 import shutil
 import subprocess
 
 import pytest
+import yaml
 
 from labagent.host import agentx, agentx_run, bench, profile, report
 
@@ -83,6 +85,14 @@ def test_a_low_score_is_a_fault(tmp_path, score, status):
     assert agentx.read_score({}, step(tmp_path))["status"] == "unknown"
 
 
+def test_a_failed_run_names_the_cause(tmp_path):
+    """The line is from a real run on 2 x L40."""
+    log = ("19:50:10.680 ERROR    Failed to handle command profile_configure with hook @on_command > TimingManager._profile_configure_command: Dataset configuration failed: "
+           "DatasetLoaderError: No eligible traces after filter-then-cap. Smallest trace requires 44048 tokens (command_handler_mixin.py:125)\n19:50:10.681 INFO     bye\n")
+    r = agentx.row(step(tmp_path), {"users": 4, "minutes": 60}, {"exit_code": 1}, 2, 119, None, log)
+    assert r["status"] == "fail" and "exit code 1: DatasetLoaderError: No eligible traces" in r["note"] and "44048 tokens. no request" in r["note"] and ".py" not in r["note"]
+
+
 # ---- the settings ----
 
 @pytest.mark.parametrize("old, new, says", [
@@ -91,6 +101,7 @@ def test_a_low_score_is_a_fault(tmp_path, score, status):
     ("{users: 64, minutes: 20}", "{users: 512, minutes: 20}", "same number of users"),
     ("{users: 64, minutes: 20}", "{users: 64}", "users and minutes"),
     ("at_least: 0.9", "at_least: 90", "a share"),
+    ("env: {VLLM_RPC_TIMEOUT: 600000}", "max_context: 32768", "44,048"),
     ("args: {data-parallel-size: 8,", "args: {data-parallel-size: 8, port: 1,", "set by the bench"),
     ("  - {use: fetched}\n", "", "one fetched step after it"),
 ])
@@ -108,12 +119,22 @@ def test_the_prices_and_the_download_do_not_change_the_test_id(tmp_path):
 def test_the_commands_are_those_of_inferencex(tmp_path):
     s = step(tmp_path)
     serve = agentx.serve_script(s, "docker", 8, bench._flags, s["points"][0]["args"], token=True)
-    assert "--data-parallel-size 8" in serve and "--kv-cache-memory 42949672960" in serve and "-e VLLM_RPC_TIMEOUT=600000" in serve and "prefix-caching" not in serve and "$HF_TOKEN" in serve.split("|")[0]
+    assert "--data-parallel-size 8" in serve and "--kv-cache-memory 42949672960" in serve and "-e VLLM_RPC_TIMEOUT=600000" in serve and "-v labagent-vllm:/root/.cache" in serve and "prefix-caching" not in serve and "$HF_TOKEN" in serve.split("|")[0]
     full, short, check = (agentx.load_command(s, 512, m, 8080) for m in (60, 20, 5))
     assert "--warmup-requests-per-lane" not in full and short[short.index("--warmup-requests-per-lane") + 1] == "1" and "--unsafe-override" in check and "--unsafe-override" not in short
     assert full[full.index("--tokenizer") + 1] == "/hf/hub/models--org--Big-Model/snapshots/0123456789abcdef0123456789abcdef01234567"
     assert "--intra-node-data-parallel-size 8" in agentx.router_script(s, "docker", 8)
     assert agentx.key("deepseek-ai/DeepSeek-V4.1-Flash") + "_512_users_output_tok_s_per_gpu" in profile.reference(profile.assumed("nvidia-b200", 8))
+
+
+def test_the_accuracy_task_does_not_stop_a_model_that_thinks(tmp_path):
+    """lm-eval's own task stops at "Question:". On a real run that cut off 28 of 50 answers of a model that thinks first."""
+    s = step(tmp_path)
+    run = agentx.run_script(s, "docker", agentx.EVAL_IMAGE, agentx.eval_command(s))
+    env = next(w for w in shlex.split(run) if w.startswith("TASK="))
+    task = yaml.safe_load(env[5:])
+    assert task["task"] == "gsm8k" and task["generation_kwargs"]["until"] == ["</s>", "<|im_end|>"] and "/tmp/gsm8k.yaml" in run
+    assert "TASK=" not in agentx.run_script(s, "docker", "x", agentx.load_command(s, 4, 5, 8080))
 
 
 # ---- a whole run ----

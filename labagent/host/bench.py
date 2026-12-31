@@ -17,6 +17,7 @@ from . import agentx, check, metrics, profile as profiles, security, specs
 from .profile import CLIENTS, VLLM_CUDA12, VLLM_IMAGE
 
 BOX = "labagent-bench"
+POD = "/opt/labagent"        # on a rented container: pod.py and everything it starts
 AIPERF_BOX = "labagent-aiperf"
 DIAG_TIME = {1: "seconds", 2: "up to 10 minutes", 3: "10 to 35 minutes", 4: "45 minutes to over 2 hours"}   # NVIDIA's times for 4 and 8 GPUs
 SIZES = {"diag": 3, "power": 3, "nvbandwidth": 3, "nccl": 10, "stream": 8, "hpl": 8}     # GB to download, for the message: 2.7 for DCGM, 9.1 for NVIDIA's PyTorch, 7.9 for its HPC benchmarks, and about 10 for vLLM
@@ -31,6 +32,7 @@ BURN_UNEVEN_PCT = 5.0           # GPUs of one model in one machine
 THROTTLE = {0x08: "hardware slowdown", 0x20: "software thermal limit", 0x40: "hardware thermal limit", 0x80: "power brake"}   # NVML's reason bits
 PERSISTENCE = 29                # DCGM_FR_PERSISTENCE_MODE in NVIDIA's dcgm_errors.h
 REFUSED = re.compile(r"HTTP Error (403|429)")
+NCCL_REFERENCE_BYTES = 16 * 1024 ** 3     # the size the published NCCL results in cards/ were measured with
 REFERENCE_PCT = 90.0            # of a published result of a healthy machine with the same card. labagent's own limit, a warning and never a failure
 LINK_PCT = 50.0                 # of what the PCIe link can carry. A healthy one reaches about 80
 SPEC_PCT = 50                   # of NVIDIA's peak figure. labagent's own limit: peaks are never reached, and how close a healthy card comes differs per model
@@ -100,7 +102,7 @@ def diag_result_script(docker: str) -> str:
 def prepare_script(step: Dict[str, Any], docker: str) -> str:
     """Pull the image, say how much room there is where Docker keeps its files, and clear a container an earlier run left behind."""
     where = quote(step["cache"]) if step.get("cache", "").startswith("/") else f'"$({docker} info -f \'{{{{.DockerRootDir}}}}\')"'
-    sudo = docker[:-len("docker")]
+    sudo = "sudo -n " if docker.startswith("sudo") else ""
     return f"""set -e
 old=$({docker} ps -aq --filter label=labagent=bench)
 if [ -n "$old" ]; then {docker} rm -f $old >/dev/null; fi
@@ -131,7 +133,7 @@ def serve_script(step: Dict[str, Any], docker: str, gpus: int, token: bool = Fal
 
 
 def ready_script(docker: str) -> str:
-    return f"""if [ "$({docker} inspect -f '{{{{.State.Running}}}}' {BOX} 2>/dev/null)" != true ]; then echo stopped; {docker} logs --tail 40 {BOX} 2>&1; exit 0; fi
+    return f"""if [ "$({docker} inspect -f '{{{{.State.Running}}}}' {BOX} 2>/dev/null)" != true ]; then echo stopped; {docker} logs --tail 600 {BOX} 2>&1; exit 0; fi
 if {docker} exec {BOX} python3 -c {quote(HEALTH)} >/dev/null 2>&1; then echo ready; else echo waiting; fi
 """
 
@@ -222,7 +224,8 @@ def nccl_script(step: Dict[str, Any], docker: str, gpus: int) -> str:
 
 
 # The options NVIDIA gives for running this image: https://catalog.ngc.nvidia.com/orgs/nvidia/containers/hpc-benchmarks
-HPC_RUN = f"run --rm --name {BOX} --label labagent=bench --ipc=host --ulimit memlock=-1 --ulimit stack=67108864"
+# No network: these tests stay inside one machine, and UCX, which HPL talks through, hung for ever while it looked at the network of a JarvisLabs VM (2026-12-30)
+HPC_RUN = f"run --rm --name {BOX} --label labagent=bench --network none --ipc=host --ulimit memlock=-1 --ulimit stack=67108864"
 
 
 def stream_script(step: Dict[str, Any], docker: str, gpus: int) -> str:
@@ -273,6 +276,12 @@ def cleanup_script(docker: str) -> str:
 
 def _tail(text: str, n: int = 12) -> str:
     return "\n".join([l for l in text.splitlines() if l.strip()][-n:])[-2000:]
+
+
+def _cause(log: str) -> str:
+    """The first error in a server's log. The last lines of a crash only say that something else failed first."""
+    m = re.search(r"\b((?:\w+\.)*\w+Error: .+)", re.sub(r"\x1b\[[0-9;]*m", "", log))
+    return m.group(1).strip()[:400] if m else ""
 
 
 def _kv(text: str) -> Dict[str, str]:
@@ -350,7 +359,9 @@ def read_nvbandwidth(out: str) -> Dict[str, Any]:
                     gpus.setdefault(i, {"gpu": i})[key] = round(number(x), 1)
     pairs = []
     for name, how in BETWEEN.items():
-        got = [number(x) for row in by.get(name, {}).get("bandwidth_matrix") or [] for x in row if number(x) is not None]
+        rows = by.get(name, {}).get("bandwidth_matrix") or []
+        both = rows[:2 * len(rows[0])] if rows else []           # the two-way test prints each direction and then their sum, all in one table
+        got = [number(x) for row in both for x in row if number(x) is not None]
         if got:
             pairs.append({"how": how, "pairs": len(got), "slowest_gb_s": round(min(got), 1), "median_gb_s": round(statistics.median(got), 1), "fastest_gb_s": round(max(got), 1)})
     if bad or not gpus:
@@ -656,6 +667,7 @@ class Bench:
         self.profile, self._run, self.log, self.price, self.force, self.token = profile, run, log, price, force, token
         self.sleep, self.clock, self.raw = sleep, clock, {}      # type: ignore[assignment]
         self.room_seen = self.fetching = False
+        self.pod_image: Optional[str] = None                    # set on a rented container: the image it was started from
         self.docker, self.facts = "docker", {}                  # type: ignore[assignment]
 
     def _must(self, script: str, what: str, timeout: int) -> str:
@@ -683,6 +695,8 @@ class Bench:
                     self.log(f"  warning: {c['id']}: {c['summary']}")
             if (self.facts.get("docker") or {}).get("access") == "root":
                 self.docker = "sudo -n docker"
+            if self.facts.get("container") and not self.facts.get("docker"):
+                self._pod(doc)
             if self.fit:
                 self.profile = self.fit(self.facts)
                 doc.update(profile=self.profile, test_id=profiles.fingerprint(self.profile))
@@ -699,6 +713,7 @@ class Bench:
                 self.times.append((step["use"], self.clock()))
                 begin = self.clock()
                 try:
+                    self._can(step)
                     getattr(self, "_" + step["use"])(step, out, i)
                 except DoesNotFit as e:
                     out.update(status="skip", summary=str(e))
@@ -734,10 +749,34 @@ class Bench:
         doc["status"] = "failed" if doc["error"] or "fail" in states else "ok"
         return doc
 
+    def _pod(self, doc: Dict[str, Any]) -> None:
+        """A rented container has no Docker. pod.py takes the same commands there and starts the programs as plain processes."""
+        code = Path(__file__).with_name("pod.py").read_text(encoding="utf-8")
+        said = self._must(f"""set -e
+mkdir -p {POD}
+cat >{POD}/pod.py <<'LABAGENT_POD'
+{code}LABAGENT_POD
+printf '#!/bin/sh\\nexec python3 {POD}/pod.py "$@"\\n' >{POD}/docker
+chmod 755 {POD}/docker
+echo "image=$({POD}/docker own-image)"
+""", "preparing the container", 60)
+        self.docker, self.pod_image = f"{POD}/docker", _kv(said).get("image", "")
+        doc["pod"] = {"image": self.pod_image}
+        self.log(f"  this machine is a container (image {self.pod_image or 'unknown'}): programs start in it directly, and tests that need another image are skipped")
+
+    def _can(self, step: Dict[str, Any]) -> None:
+        """A container runs its own image only. A test that cannot run says so: it never counts as passed."""
+        image = step.get("image")
+        if self.pod_image is None or step["use"] in ("fetch", "fetched", "security", "shell"):
+            return
+        if step["use"] == "cmax" or image != self.pod_image or step.get("client") in ("aiperf", "both"):
+            raise DoesNotFit("not run: this cloud rents containers, and this test needs Docker or another image than the container's own")
+
     def _record(self, doc: Dict[str, Any]) -> None:
         """Start the exporter, Prometheus and Grafana. The bench is what matters: without them it goes on."""
-        self.log("metrics: start NVIDIA's exporter, the node exporter, Prometheus and Grafana (about 1 GB to download the first time)")
-        doc["metrics"] = {"status": "unknown", "every_s": metrics.EVERY_S, "images": metrics.IMAGES}
+        gpu = "NVIDIA's exporter" if self.pod_image is None else "the readings of nvidia-smi"
+        self.log(f"metrics: start {gpu}, the node exporter, Prometheus and Grafana (about 1 GB to download the first time)")
+        doc["metrics"] = {"status": "unknown", "every_s": metrics.EVERY_S, "images": metrics.IMAGES if self.pod_image is None else {**metrics.IMAGES, "exporter": "nvidia-smi"}}
         try:
             said = _kv(self._must(metrics.start_script(self.docker), "starting the metrics", 1200))
             now = int(said["now"])
@@ -915,7 +954,7 @@ class Bench:
     def _hpl(self, step, out, i) -> None:
         n = self._gpus(step)
         out.update(gpu_count=n, input=hpl_file(step, n) or f"{step['mem_gib']} GiB for each GPU")
-        rc, text = self._hpc(step, out, i, hpl_script(step, self.docker, n), f"NVIDIA HPL, 64-bit math over {n} GPU{'s' if n > 1 else ''}, {step['repeats']} times", 90)
+        rc, text = self._hpc(step, out, i, hpl_script(step, self.docker, n), f"NVIDIA HPL, 64-bit math over {n} GPU{'s' if n > 1 else ''}, {step['repeats']} times", 45)
         out.update(read_hpl(rc, text, step["repeats"]))
         self._against(out, {"hpl_tflops_per_gpu": out.get("tflops_per_gpu", 0)})
         self.log(f"  {out['status']}: {out['summary']}")
@@ -966,7 +1005,8 @@ class Bench:
             self._clean("nccl")
         self.raw[f"{i}-nccl.txt"] = text + err
         out.update(read_nccl(rc, text, tuple(step["tests"])), gpu_count=gpus)
-        self._against(out, {f"nccl_{t['name']}_gb_s": t["best_bus_gb_s"] for t in out["tests"]})
+        # The published results are at 16 GiB, and the speed still climbs at 1 GiB: a shorter test would make a healthy machine look slow
+        self._against(out, {f"nccl_{t['name']}_gb_s": t["best_bus_gb_s"] for t in out["tests"] if t["largest_bytes"] >= NCCL_REFERENCE_BYTES})
         self.log(f"  {out['status']}: {out['summary']}")
 
     def _cmax(self, step, out, i) -> None:
@@ -1149,10 +1189,11 @@ class Bench:
                 self._stop_agentx()
             if export:
                 self.raw[f"{i}-agentx-{users}.json"] = export
-            row = agentx.row(step, point, got, n, ready, self.price if step["cost"] else None)
+            row = agentx.row(step, point, got, n, ready, self.price if step["cost"] else None, self.raw.get(f"{i}-agentx-{users}.txt", ""))
             out["results"].append(row)
             self._keep()
-            self.log(f"  {row['status']}: {row.get('output_tok_s')} output tokens/s, {row.get('user_tok_s_p50')} for each user, first token {row.get('ttft_ms_p50')} ms (p50)" + (f". {row['note']}" if row.get("note") else ""))
+            speed = [f"{row['output_tok_s']} output tokens/s, {row.get('user_tok_s_p50')} for each user, first token {row.get('ttft_ms_p50')} ms (p50)"] if row.get("output_tok_s") else []
+            self.log(f"  {row['status']}: " + ". ".join(speed + ([row["note"]] if row.get("note") else [])))
         bad = [r for r in out["results"] if r["status"] == "fail"]
         if bad:
             out.update(status="fail", summary=". ".join(f"{r['concurrency']} users: {r['note']}" for r in bad))
@@ -1222,7 +1263,8 @@ class Bench:
             if first == "ready":
                 return
             if first == "stopped":
-                raise BenchError(f"vLLM stopped while loading the model. Its last lines:\n{_tail(rest, 25)}")
+                self.raw[f"vllm-stopped-{sum(n.startswith('vllm-stopped') for n in self.raw) + 1}.txt"] = rest
+                raise BenchError("vLLM stopped while loading the model. " + (f"The first error: {_cause(rest)}" if _cause(rest) else f"Its last lines:\n{_tail(rest, 25)}"))
             if self.clock() - began > step["start_timeout_min"] * 60:
                 raise BenchError(f"vLLM was not ready after {step['start_timeout_min']} minutes. For a big model raise vllm.start_timeout_min")
             if self.clock() - said >= 60:

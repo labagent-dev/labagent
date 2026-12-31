@@ -955,3 +955,23 @@ def test_the_report_says_what_was_found_and_what_counts_as_good():
     assert "What counts as good" in said[1] and "31.5 GB/s" in said[1] and "under 16" in said[3]
     assert said[4].startswith("**Fault found.** GPU 0 stayed under its power target.") and "75%" in said[4]
     assert not any("passed" in x or "**ok**" in x for x in said)
+
+
+def test_a_server_that_crashes_names_its_first_error():
+    """The lines are from a real crash: the last ones only point back."""
+    log = ("(Worker pid=448) ERROR [multiproc_executor.py:1091] TypeError: FlashAttentionImpl.__init__() got an unexpected keyword argument 'layer_idx'\n"
+           "Exception: WorkerProc initialization failed\n\x1b[0;36mRuntimeError: Engine core initialization failed. See root cause above.\x1b[0m\n")
+    assert bench._cause(log) == "TypeError: FlashAttentionImpl.__init__() got an unexpected keyword argument 'layer_idx'"
+    assert bench._cause("killed\n") == ""
+
+
+def test_the_sum_of_both_directions_is_not_a_faster_pair_of_gpus():
+    """nvbandwidth prints three tables in one for its two-way test: there, back and the sum. On a healthy 8x B200 that looked like a slow pair (2026-12-30)."""
+    n = lambda v: [["N/A", v], [v, "N/A"]]                      # noqa: E731
+    tests = [{"name": k, "status": "Passed", "bandwidth_matrix": [["55.5", "55.6"]]} for k in bench.BANDWIDTH]
+    one, two = bench.BETWEEN
+    tests += [{"name": one, "status": "Passed", "bandwidth_matrix": n("768.0")}, {"name": two, "status": "Passed", "bandwidth_matrix": n("762.1") + n("763.9") + n("1526.0")}]
+    got = bench.read_nvbandwidth(json.dumps({"nvbandwidth": {"testcases": tests}}))
+    assert got["status"] == "ok" and got["pairs"][1]["fastest_gb_s"] == 763.9
+    tests[-1]["bandwidth_matrix"][0][1] = "300.0"               # a pair that really is slow is still found
+    assert bench.read_nvbandwidth(json.dumps({"nvbandwidth": {"testcases": tests}}))["status"] == "warn"

@@ -147,3 +147,15 @@ def test_kind_container_with_cloud_nebius_means_the_devlab(home, capsys):  # noq
     from labagent import cli
     assert cli.main(["instance", "create", "dl1", "--kind", "container", "--cloud", "nebius", "--gpu", "H100", "--dry-run", "--output", "-"]) == 0
     assert json.loads(capsys.readouterr().out)["command"] == "create:container"
+
+
+def test_a_pod_for_the_bench_has_ssh_a_stop_time_and_no_jupyter(home):  # noqa: F811
+    class Shell:
+        def run(self, command, stdin=None, timeout=900):
+            return 0, "NVIDIA H100 80GB HBM3\n", ""
+    api, image = FakeRunpod(), "vllm/vllm-openai:cu134-nightly-x"
+    env = go("create", api, p=params(app="none", os=image, disk_gb=120, hours=3), ssh=lambda *a, **k: Shell())
+    (_, _, body), = api.creates()
+    assert body["image"] == body["env"]["LABAGENT_IMAGE"] == image and body["disk"] == 120 and body["ports"] == ["22/tcp"] and "startJupyter" not in body
+    assert body["entrypoint"] == ["bash", "-c"] and "openssh-server" in body["cmd"][0] and body["stopAt"].endswith("Z") and body["gpu"]["minCudaVersion"] == "13.0"
+    assert env.status == "ok", env.to_dict()

@@ -488,7 +488,12 @@ def markdown(doc: Dict[str, Any]) -> str:
         elif s["use"] == "burn":
             out += [f"- Matrix math: PyTorch from `{s['image']}` repeats one matrix product on every GPU and compares each result, while most of the memory holds a known pattern. With several GPUs, each also sends data to the next one at the same time"]
     if (doc.get("metrics") or {}).get("status") == "ok":
-        out += [f"- NVIDIA's DCGM exporter, Prometheus and Grafana ran next to the test and read every GPU each {doc['metrics']['every_s']} seconds"]
+        source = "`nvidia-smi`" if doc.get("pod") else "NVIDIA's DCGM exporter"
+        out += [f"- {source}, Prometheus and Grafana ran next to the test and read every GPU each {doc['metrics']['every_s']} seconds"]
+    if doc.get("pod"):
+        left = list(dict.fromkeys(s["use"] for s in doc["steps"] if s["status"] == "skip"))
+        out += [f"- This cloud rents containers, not whole machines. The programs ran in the container itself, which was started from `{doc['pod']['image']}`" +
+                (f". Not run, because they need more rights or another image: {', '.join(left)}" if left else "")]
     out += [f"- Test id: `{doc['test_id']}`. Results with the same id ran the same test"]
     if doc.get("compare_id"):
         out += [f"- Comparison id: `{doc['compare_id']}`. Compare this result only with results that have the same one: the same card, number of GPUs, power limit, ECC setting and test"]
